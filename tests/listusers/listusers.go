@@ -44,22 +44,34 @@ func RunAllTests(t *testing.T, client tests.ClientInterface) {
 	t.Run("RunAll", func(t *testing.T) {
 		t.Run("ListUsers", func(t *testing.T) {
 			t.Parallel()
-			files := []string{
-				"tests/consolidated_1_1_tests.yaml",
-				"tests/abac_tests.yaml",
+			testFiles := []struct {
+				name string
+				// Keep these counts in sync with the embedded YAML files. They reserve capacity for all test cases
+				// up front and are asserted below to catch stale test metadata.
+				count int
+			}{
+				{
+					name:  "tests/consolidated_1_1_tests.yaml",
+					count: 153,
+				},
+				{
+					name:  "tests/abac_tests.yaml",
+					count: 34,
+				},
 			}
+			// 153 tests in consolidated_1_1_tests.yaml, 34 in abac_tests.yaml
+			allTestCases := make([]individualTest, 0, 153+34)
 
-			var allTestCases []individualTest
-
-			for _, file := range files {
+			for _, file := range testFiles {
 				var b []byte
 				var err error
-				b, err = assets.EmbedTests.ReadFile(file)
+				b, err = assets.EmbedTests.ReadFile(file.name)
 				require.NoError(t, err)
 
 				var testCases listUsersTests
 				err = yaml.Unmarshal(b, &testCases)
 				require.NoError(t, err)
+				require.Len(t, testCases.Tests, file.count)
 
 				allTestCases = append(allTestCases, testCases.Tests...)
 			}
