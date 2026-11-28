@@ -1,0 +1,131 @@
+package oidc
+
+import (
+	"bytes"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"sync"
+
+	"go.uber.org/zap"
+
+	"github.com/openfga/openfga/pkg/logger"
+)
+
+// ErrIssuerCAFile is returned when the issuer CA file cannot be read or does not hold a valid PEM certificate bundle.
+var ErrIssuerCAFile = errors.New("oidc: invalid issuer CA file")
+
+// caFileTransport is an http.RoundTripper that trusts only the certificates in a PEM file
+// for the OIDC discovery and JWKS requests. Only those requests pass through it: Authenticate
+// validates tokens against the cached JWKS and never reads the file. They are rare: one
+// discovery fetch at startup, then a JWKS refresh every jwkRefreshInterval, or for an unknown
+// kid at most once per jwkRefreshRateLimit. The file is re-read before each of them and the
+// TLS transport is rebuilt only when its contents change, so a rotated CA is honoured on the
+// next fetch without a file watcher.
+type caFileTransport struct {
+	path   string
+	base   *http.Transport
+	logger logger.Logger
+
+	mu        sync.Mutex
+	pem       []byte
+	transport *http.Transport
+}
+
+// newCAFileTransport loads path and returns a transport that clones base, replacing only its
+// root CAs. A missing file or an invalid bundle is an error.
+func newCAFileTransport(path string, base *http.Transport, log logger.Logger) (*caFileTransport, error) {
+	t := &caFileTransport{path: path, base: base, logger: log}
+	if _, err := t.current(); err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+// parseCABundle returns a pool holding every certificate in pemBytes. It is strict: every PEM
+// block must be a CERTIFICATE that parses, nothing but whitespace may surround them, and at least
+// one is required, so a truncated or mixed file is rejected instead of being partly trusted.
+func parseCABundle(pemBytes []byte) (*x509.CertPool, int, error) {
+	pool := x509.NewCertPool()
+	count := 0
+	rest := pemBytes
+	for {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			return nil, 0, fmt.Errorf("%w: unexpected PEM block %q", ErrIssuerCAFile, block.Type)
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, 0, fmt.Errorf("%w: %w", ErrIssuerCAFile, err)
+		}
+		pool.AddCert(cert)
+		count++
+	}
+	if len(bytes.TrimSpace(rest)) > 0 {
+		return nil, 0, fmt.Errorf("%w: data that is not a PEM block", ErrIssuerCAFile)
+	}
+	if count == 0 {
+		return nil, 0, fmt.Errorf("%w: no PEM certificate", ErrIssuerCAFile)
+	}
+	return pool, count, nil
+}
+
+// current returns the transport for the file's current contents. Once a bundle has loaded,
+// an unreadable or invalid file is logged and the last good bundle is kept, so a half-written
+// rotation never drops trust in the issuer.
+func (t *caFileTransport) current() (*http.Transport, error) {
+	pemBytes, err := os.ReadFile(t.path)
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if err == nil && t.transport != nil && bytes.Equal(pemBytes, t.pem) {
+		return t.transport, nil
+	}
+
+	var pool *x509.CertPool
+	var count int
+	if err != nil {
+		err = fmt.Errorf("%w: %w", ErrIssuerCAFile, err)
+	} else {
+		pool, count, err = parseCABundle(pemBytes)
+	}
+	if err != nil {
+		if t.transport == nil {
+			return nil, err
+		}
+		t.logger.Warn("OIDC issuer CA file could not be loaded, keeping the previous CA bundle",
+			zap.String("path", t.path), zap.Error(err))
+		return t.transport, nil
+	}
+
+	transport := t.base.Clone()
+	transport.TLSClientConfig = &tls.Config{
+		RootCAs:    pool,
+		MinVersion: tls.VersionTLS12,
+	}
+	if t.transport != nil {
+		// Idle connections were verified against the previous bundle.
+		t.transport.CloseIdleConnections()
+	}
+	t.transport = transport
+	t.pem = pemBytes
+	t.logger.Info("OIDC issuer CA bundle loaded", zap.String("path", t.path), zap.Int("certificates", count))
+	return transport, nil
+}
+
+func (t *caFileTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	transport, err := t.current()
+	if err != nil {
+		return nil, err
+	}
+	return transport.RoundTrip(req)
+}

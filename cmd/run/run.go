@@ -205,6 +205,8 @@ func NewRunCommand() *cobra.Command {
 
 	flags.StringSlice("authn-oidc-client-id-claims", defaultConfig.Authn.ClientIDClaims, "the ClientID claims that will be used to parse the clientID - configure in order of priority (first is highest). Defaults to [`azp`, `client_id`]")
 
+	flags.String("authn-oidc-issuer-ca-file", defaultConfig.Authn.IssuerCAFile, "a PEM bundle of CA certificates to trust, instead of the system roots, for the OIDC discovery and JWKS requests only. It is re-read when it changes, so a rotated CA needs no restart")
+
 	flags.String("datastore-engine", defaultConfig.Datastore.Engine, "the datastore engine that will be used for persistence")
 
 	flags.String("datastore-uri", defaultConfig.Datastore.URI, "the connection uri to use to connect to the datastore (for any engine other than 'memory')")
@@ -577,7 +579,11 @@ func (s *ServerContext) authenticatorConfig(config *serverconfig.Config) (authn.
 		authenticator, err = presharedkey.NewPresharedKeyAuthenticator(config.Authn.Keys)
 	case "oidc":
 		s.Logger.Info("using 'oidc' authentication")
-		authenticator, err = oidc.NewRemoteOidcAuthenticator(config.Authn.Issuer, config.Authn.IssuerAliases, config.Authn.Audience, config.Authn.Subjects, config.Authn.ClientIDClaims)
+		if config.Authn.IssuerCAFile != "" && strings.HasPrefix(strings.ToLower(config.Authn.Issuer), "http://") {
+			s.Logger.Warn("'authn.oidc.issuerCAFile' has no effect: the OIDC issuer is not served over https", zap.String("issuer", config.Authn.Issuer))
+		}
+		authenticator, err = oidc.NewRemoteOidcAuthenticator(config.Authn.Issuer, config.Authn.IssuerAliases, config.Authn.Audience, config.Authn.Subjects, config.Authn.ClientIDClaims,
+			oidc.WithIssuerCAFile(config.Authn.IssuerCAFile), oidc.WithLogger(s.Logger))
 	default:
 		return nil, fmt.Errorf("unsupported authentication method '%v'", config.Authn.Method)
 	}

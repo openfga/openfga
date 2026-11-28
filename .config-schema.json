@@ -924,6 +924,11 @@
                         "type": "string"
                     },
                     "x-env-variable": "OPENFGA_AUTHN_OIDC_CLIENT_ID_CLAIMS"
+                },
+                "issuerCAFile": {
+                    "description": "A PEM bundle of CA certificates to trust, instead of the system roots, for the OIDC discovery and JWKS requests only. It is re-read when it changes, so a rotated CA needs no restart.",
+                    "type": "string",
+                    "x-env-variable": "OPENFGA_AUTHN_OIDC_ISSUER_CA_FILE"
                 }
             },
             "required": ["issuer", "audience"]
