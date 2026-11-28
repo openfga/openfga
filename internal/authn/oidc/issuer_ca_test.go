@@ -233,6 +233,19 @@ func TestParseCABundle(t *testing.T) {
 		_, _, err := parseCABundle(nil)
 		require.ErrorIs(t, err, ErrIssuerCAFile)
 	})
+	t.Run("leading_data_is_rejected", func(t *testing.T) {
+		_, _, err := parseCABundle(append([]byte("garbage\n"), ca1.pem...))
+		require.ErrorIs(t, err, ErrIssuerCAFile)
+	})
+	t.Run("data_between_blocks_is_rejected", func(t *testing.T) {
+		_, _, err := parseCABundle(append(append(append([]byte{}, ca1.pem...), []byte("garbage\n")...), ca2.pem...))
+		require.ErrorIs(t, err, ErrIssuerCAFile)
+	})
+	t.Run("a_malformed_block_before_a_valid_one_is_rejected", func(t *testing.T) {
+		malformed := []byte("-----BEGIN CERTIFICATE-----\n!!!not base64!!!\n-----END CERTIFICATE-----\n")
+		_, _, err := parseCABundle(append(malformed, ca1.pem...))
+		require.ErrorIs(t, err, ErrIssuerCAFile)
+	})
 }
 
 // TestCAFileTransport_KeepsLastGoodBundle covers rotation failures after the first load: an
@@ -244,6 +257,7 @@ func TestCAFileTransport_KeepsLastGoodBundle(t *testing.T) {
 	caFile := filepath.Join(t.TempDir(), "ca.pem")
 	writeCAFile(t, caFile, ca1.pem)
 
+	const keptWarning = "OIDC issuer CA file could not be loaded, keeping the previous CA bundle"
 	core, logs := observer.New(zap.InfoLevel)
 	base := &http.Transport{MaxIdleConnsPerHost: 7}
 	tr, err := newCAFileTransport(caFile, base, &logger.ZapLogger{Logger: zap.New(core)})
@@ -260,26 +274,29 @@ func TestCAFileTransport_KeepsLastGoodBundle(t *testing.T) {
 	})
 
 	t.Run("an_unreadable_file_keeps_the_previous_bundle", func(t *testing.T) {
+		warned := logs.FilterMessage(keptWarning).Len()
 		require.NoError(t, os.Remove(caFile))
 		got, err := tr.current()
 		require.NoError(t, err)
 		require.Same(t, first, got)
-		require.Equal(t, 1, logs.FilterMessage("OIDC issuer CA file could not be loaded, keeping the previous CA bundle").Len())
+		require.Equal(t, warned+1, logs.FilterMessage(keptWarning).Len())
 	})
 
 	t.Run("an_invalid_file_keeps_the_previous_bundle", func(t *testing.T) {
+		warned := logs.FilterMessage(keptWarning).Len()
 		writeCAFile(t, caFile, []byte("not a certificate"))
 		got, err := tr.current()
 		require.NoError(t, err)
 		require.Same(t, first, got)
-		require.Equal(t, 2, logs.FilterMessage("OIDC issuer CA file could not be loaded, keeping the previous CA bundle").Len())
+		require.Equal(t, warned+1, logs.FilterMessage(keptWarning).Len())
 	})
 
 	t.Run("a_valid_replacement_is_loaded", func(t *testing.T) {
+		loaded := logs.FilterMessage("OIDC issuer CA bundle loaded").Len()
 		writeCAFile(t, caFile, ca2.pem)
 		got, err := tr.current()
 		require.NoError(t, err)
 		require.NotSame(t, first, got)
-		require.Equal(t, 2, logs.FilterMessage("OIDC issuer CA bundle loaded").Len())
+		require.Equal(t, loaded+1, logs.FilterMessage("OIDC issuer CA bundle loaded").Len())
 	})
 }

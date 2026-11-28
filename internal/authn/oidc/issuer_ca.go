@@ -46,19 +46,27 @@ func newCAFileTransport(path string, base *http.Transport, log logger.Logger) (*
 	return t, nil
 }
 
+// Every PEM block opens with pemBegin.
+var pemBegin = []byte("-----BEGIN ")
+
 // parseCABundle returns a pool holding every certificate in pemBytes. It is strict: every PEM
 // block must be a CERTIFICATE that parses, nothing but whitespace may surround them, and at least
 // one is required, so a truncated or mixed file is rejected instead of being partly trusted.
+// On its own, pem.Decode is not enough: it skips any text before a block and any malformed block, so
+// each block is checked to start the remaining input and to be the only block it consumed.
 func parseCABundle(pemBytes []byte) (*x509.CertPool, int, error) {
 	pool := x509.NewCertPool()
 	count := 0
-	rest := pemBytes
-	for {
-		var block *pem.Block
-		block, rest = pem.Decode(rest)
-		if block == nil {
-			break
+	rest := bytes.TrimSpace(pemBytes)
+	for len(rest) > 0 {
+		if !bytes.HasPrefix(rest, pemBegin) {
+			return nil, 0, fmt.Errorf("%w: data that is not a PEM block", ErrIssuerCAFile)
 		}
+		block, next := pem.Decode(rest)
+		if block == nil || bytes.Count(rest[:len(rest)-len(next)], pemBegin) != 1 {
+			return nil, 0, fmt.Errorf("%w: malformed PEM block", ErrIssuerCAFile)
+		}
+		rest = bytes.TrimSpace(next)
 		if block.Type != "CERTIFICATE" {
 			return nil, 0, fmt.Errorf("%w: unexpected PEM block %q", ErrIssuerCAFile, block.Type)
 		}
@@ -68,9 +76,6 @@ func parseCABundle(pemBytes []byte) (*x509.CertPool, int, error) {
 		}
 		pool.AddCert(cert)
 		count++
-	}
-	if len(bytes.TrimSpace(rest)) > 0 {
-		return nil, 0, fmt.Errorf("%w: data that is not a PEM block", ErrIssuerCAFile)
 	}
 	if count == 0 {
 		return nil, 0, fmt.Errorf("%w: no PEM certificate", ErrIssuerCAFile)
