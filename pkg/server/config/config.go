@@ -228,6 +228,9 @@ type AuthnOIDCConfig struct {
 	Subjects       []string
 	Audience       string
 	ClientIDClaims []string
+	// IssuerCAFile is a PEM bundle trusted, instead of the system root pool, for the
+	// OIDC discovery and JWKS requests only. It is re-read when it changes.
+	IssuerCAFile string
 }
 
 // AuthnPresharedKeyConfig defines configurations for the 'preshared' method of authentication.
@@ -620,6 +623,10 @@ func (cfg *Config) VerifyBinarySettings() error {
 		if cfg.Authn.Method != "none" {
 			return errors.New("the playground only supports authn method 'none'")
 		}
+	}
+
+	if cfg.Authn.Method != "oidc" && cfg.Authn.AuthnOIDCConfig != nil && cfg.Authn.IssuerCAFile != "" {
+		return errors.New("'authn.oidc.issuerCAFile' is set but authn method is not 'oidc'")
 	}
 
 	if cfg.Authn.Method == "oidc" {

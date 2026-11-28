@@ -1188,6 +1188,26 @@ func TestVerifyBinarySettings(t *testing.T) {
 		require.Contains(t, buf.String(), "WARNING: Logging is not enabled. It is highly recommended to enable logging in production environments to avoid masking attacker operations.")
 	})
 
+	t.Run("issuer_ca_file_requires_oidc_method", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.Authn.Method = "preshared"
+		cfg.Authn.Keys = []string{"key"}
+		cfg.Authn.IssuerCAFile = "/etc/openfga/issuer-ca.pem"
+
+		err := cfg.VerifyBinarySettings()
+		require.EqualError(t, err, "'authn.oidc.issuerCAFile' is set but authn method is not 'oidc'")
+	})
+
+	t.Run("issuer_ca_file_with_oidc_method_passes", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.Authn.Method = "oidc"
+		cfg.Authn.Issuer = "https://issuer.example"
+		cfg.Authn.Audience = "some-audience"
+		cfg.Authn.IssuerCAFile = "/etc/openfga/issuer-ca.pem"
+
+		require.NoError(t, cfg.VerifyBinarySettings())
+	})
+
 	t.Run("oidc_method_requires_issuer", func(t *testing.T) {
 		cfg := DefaultConfig()
 		cfg.Authn.Method = "oidc"

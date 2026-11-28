@@ -22,6 +22,7 @@ import (
 
 	"github.com/openfga/openfga/internal/authn"
 	"github.com/openfga/openfga/pkg/authclaims"
+	"github.com/openfga/openfga/pkg/logger"
 )
 
 type RemoteOidcAuthenticator struct {
@@ -53,7 +54,33 @@ var (
 var _ authn.Authenticator = (*RemoteOidcAuthenticator)(nil)
 var _ authn.OIDCAuthenticator = (*RemoteOidcAuthenticator)(nil)
 
-func NewRemoteOidcAuthenticator(mainIssuer string, issuerAliases []string, audience string, subjects []string, clientIDClaims []string) (*RemoteOidcAuthenticator, error) {
+// RemoteOidcAuthenticatorOption configures a RemoteOidcAuthenticator.
+type RemoteOidcAuthenticatorOption func(*remoteOidcAuthenticatorOptions)
+
+type remoteOidcAuthenticatorOptions struct {
+	issuerCAFile string
+	logger       logger.Logger
+}
+
+// WithLogger sets the logger the authenticator reports issuer CA bundle loads and reload
+// failures to. The default discards them.
+func WithLogger(l logger.Logger) RemoteOidcAuthenticatorOption {
+	return func(o *remoteOidcAuthenticatorOptions) {
+		o.logger = l
+	}
+}
+
+// WithIssuerCAFile makes the OIDC discovery and JWKS requests trust only the PEM
+// certificates in path, instead of the system root pool. Other outbound connections
+// are unaffected. The file is re-read when it changes, so a rotated CA is honoured
+// on the next fetch. An empty path keeps the system root pool.
+func WithIssuerCAFile(path string) RemoteOidcAuthenticatorOption {
+	return func(o *remoteOidcAuthenticatorOptions) {
+		o.issuerCAFile = path
+	}
+}
+
+func NewRemoteOidcAuthenticator(mainIssuer string, issuerAliases []string, audience string, subjects []string, clientIDClaims []string, opts ...RemoteOidcAuthenticatorOption) (*RemoteOidcAuthenticator, error) {
 	// both issuer and audience are StringOrURI values (RFC 7519 §4.1.1, §4.1.3); whitespace is valid, so only reject strictly empty
 	if mainIssuer == "" {
 		return nil, ErrMissingIssuer
@@ -62,8 +89,25 @@ func NewRemoteOidcAuthenticator(mainIssuer string, issuerAliases []string, audie
 		return nil, ErrMissingAudience
 	}
 
+	options := &remoteOidcAuthenticatorOptions{logger: logger.NewNoopLogger()}
+	for _, opt := range opts {
+		opt(options)
+	}
+
 	client := retryablehttp.NewClient()
 	client.Logger = nil
+	if options.issuerCAFile != "" {
+		// Clone retryablehttp's pooled transport so that only the root CAs change.
+		base, ok := client.HTTPClient.Transport.(*http.Transport)
+		if !ok {
+			return nil, fmt.Errorf("oidc: unexpected HTTP transport %T", client.HTTPClient.Transport)
+		}
+		transport, err := newCAFileTransport(options.issuerCAFile, base, options.logger)
+		if err != nil {
+			return nil, err
+		}
+		client.HTTPClient.Transport = transport
+	}
 	oidc := &RemoteOidcAuthenticator{
 		MainIssuer:     mainIssuer,
 		IssuerAliases:  issuerAliases,
