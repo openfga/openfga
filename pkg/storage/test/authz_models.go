@@ -24,7 +24,7 @@ func WriteAndReadAuthorizationModelTest(t *testing.T, datastore storage.OpenFGAD
 	t.Run("write_model_with_zero_type_succeeds_but_read_returns_not_found", func(t *testing.T) {
 		model := &openfgav1.AuthorizationModel{
 			Id:              ulid.Make().String(),
-			SchemaVersion:   typesystem.SchemaVersion1_0,
+			SchemaVersion:   typesystem.SchemaVersion1_1,
 			TypeDefinitions: []*openfgav1.TypeDefinition{},
 		}
 
@@ -39,7 +39,7 @@ func WriteAndReadAuthorizationModelTest(t *testing.T, datastore storage.OpenFGAD
 	t.Run("write_model_with_one_type_succeeds_and_read_succeeds", func(t *testing.T) {
 		model := &openfgav1.AuthorizationModel{
 			Id:              ulid.Make().String(),
-			SchemaVersion:   typesystem.SchemaVersion1_0,
+			SchemaVersion:   typesystem.SchemaVersion1_1,
 			TypeDefinitions: []*openfgav1.TypeDefinition{{Type: "folder"}},
 		}
 

@@ -25,6 +25,9 @@ func TestValidateTupleForWrite(t *testing.T) {
 		{
 			name:  "malformed_object_1",
 			tuple: tuple.NewTupleKey("group#group1:member", "relation", "user:jon"),
+			model: &openfgav1.AuthorizationModel{
+				TypeDefinitions: []*openfgav1.TypeDefinition{{Type: "user"}},
+			},
 			expectedError: &tuple.InvalidTupleError{
 				Cause:    fmt.Errorf("invalid 'object' field format"),
 				TupleKey: tuple.NewTupleKey("group#group1:member", "relation", "user:jon"),
@@ -33,6 +36,9 @@ func TestValidateTupleForWrite(t *testing.T) {
 		{
 			name:  "malformed_object_2",
 			tuple: tuple.NewTupleKey("repo:sand castle", "relation", "user:jon"),
+			model: &openfgav1.AuthorizationModel{
+				TypeDefinitions: []*openfgav1.TypeDefinition{{Type: "user"}},
+			},
 			expectedError: &tuple.InvalidTupleError{
 				Cause:    fmt.Errorf("invalid 'object' field format"),
 				TupleKey: tuple.NewTupleKey("repo:sand castle", "relation", "user:jon"),
@@ -41,6 +47,9 @@ func TestValidateTupleForWrite(t *testing.T) {
 		{
 			name:  "malformed_object_3",
 			tuple: tuple.NewTupleKey("fga", "relation", "user:jon"),
+			model: &openfgav1.AuthorizationModel{
+				TypeDefinitions: []*openfgav1.TypeDefinition{{Type: "user"}},
+			},
 			expectedError: &tuple.InvalidTupleError{
 				Cause:    fmt.Errorf("invalid 'object' field format"),
 				TupleKey: tuple.NewTupleKey("fga", "relation", "user:jon"),
@@ -49,6 +58,9 @@ func TestValidateTupleForWrite(t *testing.T) {
 		{
 			name:  "malformed_object_4",
 			tuple: tuple.NewTupleKey("github:org-iam#member", "relation", "user:jon"),
+			model: &openfgav1.AuthorizationModel{
+				TypeDefinitions: []*openfgav1.TypeDefinition{{Type: "user"}},
+			},
 			expectedError: &tuple.InvalidTupleError{
 				Cause:    fmt.Errorf("invalid 'object' field format"),
 				TupleKey: tuple.NewTupleKey("github:org-iam#member", "relation", "user:jon"),
@@ -57,6 +69,9 @@ func TestValidateTupleForWrite(t *testing.T) {
 		{
 			name:  "malformed_object_5",
 			tuple: tuple.NewTupleKey("group:group:group", "relation", "user:jon"),
+			model: &openfgav1.AuthorizationModel{
+				TypeDefinitions: []*openfgav1.TypeDefinition{{Type: "user"}},
+			},
 			expectedError: &tuple.InvalidTupleError{
 				Cause:    fmt.Errorf("invalid 'object' field format"),
 				TupleKey: tuple.NewTupleKey("group:group:group", "relation", "user:jon"),
@@ -65,6 +80,9 @@ func TestValidateTupleForWrite(t *testing.T) {
 		{
 			name:  "malformed_object_6",
 			tuple: tuple.NewTupleKey(":", "relation", "user:jon"),
+			model: &openfgav1.AuthorizationModel{
+				TypeDefinitions: []*openfgav1.TypeDefinition{{Type: "user"}},
+			},
 			expectedError: &tuple.InvalidTupleError{
 				Cause:    fmt.Errorf("invalid 'object' field format"),
 				TupleKey: tuple.NewTupleKey(":", "relation", "user:jon"),
@@ -89,6 +107,7 @@ func TestValidateTupleForWrite(t *testing.T) {
 			tuple: tuple.NewTupleKey("document:1", "group#group", "user:jon"),
 			model: &openfgav1.AuthorizationModel{
 				TypeDefinitions: []*openfgav1.TypeDefinition{
+					{Type: "user"},
 					{Type: "document"},
 				},
 			},
@@ -102,6 +121,7 @@ func TestValidateTupleForWrite(t *testing.T) {
 			tuple: tuple.NewTupleKey("document:1", "organization:openfga", "user:jon"),
 			model: &openfgav1.AuthorizationModel{
 				TypeDefinitions: []*openfgav1.TypeDefinition{
+					{Type: "user"},
 					{Type: "document"},
 				},
 			},
@@ -115,6 +135,7 @@ func TestValidateTupleForWrite(t *testing.T) {
 			tuple: tuple.NewTupleKey("document:1", "my relation", "user:jon"),
 			model: &openfgav1.AuthorizationModel{
 				TypeDefinitions: []*openfgav1.TypeDefinition{
+					{Type: "user"},
 					{Type: "document"},
 				},
 			},
@@ -128,6 +149,7 @@ func TestValidateTupleForWrite(t *testing.T) {
 			tuple: tuple.NewTupleKey("document:1", "unknown", "user:jon"),
 			model: &openfgav1.AuthorizationModel{
 				TypeDefinitions: []*openfgav1.TypeDefinition{
+					{Type: "user"},
 					{Type: "document"},
 				},
 			},
@@ -303,7 +325,7 @@ func TestValidateTupleForWrite(t *testing.T) {
 			name:  "untyped_wildcard_(1.0_model)",
 			tuple: tuple.NewTupleKey("document:1", "viewer", "*"),
 			model: &openfgav1.AuthorizationModel{
-				SchemaVersion: typesystem.SchemaVersion1_0,
+				SchemaVersion: typesystem.SchemaVersion1_1,
 				TypeDefinitions: []*openfgav1.TypeDefinition{
 					{
 						Type: "document",
@@ -408,7 +430,7 @@ func TestValidateTupleForWrite(t *testing.T) {
 			name:  "incorrect_user_object_reference_in_tupleset_relation",
 			tuple: tuple.NewTupleKey("document:1", "parent", "someuser"),
 			model: &openfgav1.AuthorizationModel{
-				SchemaVersion: typesystem.SchemaVersion1_0,
+				SchemaVersion: typesystem.SchemaVersion1_1,
 				TypeDefinitions: []*openfgav1.TypeDefinition{
 					{
 						Type: "document",
@@ -420,7 +442,7 @@ func TestValidateTupleForWrite(t *testing.T) {
 				},
 			},
 			expectedError: &tuple.InvalidTupleError{
-				Cause:    fmt.Errorf("unexpected user 'someuser' with tupleset relation 'document#parent'"),
+				Cause:    fmt.Errorf("the 'user' field must be an object (e.g. document:1) or an 'object#relation' or a typed wildcard (e.g. group:*)"),
 				TupleKey: tuple.NewTupleKey("document:1", "parent", "someuser"),
 			},
 		},
@@ -428,7 +450,7 @@ func TestValidateTupleForWrite(t *testing.T) {
 			name:  "untyped_wildcard_value_in_tupleset_relation",
 			tuple: tuple.NewTupleKey("document:1", "parent", "*"),
 			model: &openfgav1.AuthorizationModel{
-				SchemaVersion: typesystem.SchemaVersion1_0,
+				SchemaVersion: typesystem.SchemaVersion1_1,
 				TypeDefinitions: []*openfgav1.TypeDefinition{
 					{
 						Type: "document",
@@ -440,7 +462,7 @@ func TestValidateTupleForWrite(t *testing.T) {
 				},
 			},
 			expectedError: &tuple.InvalidTupleError{
-				Cause:    fmt.Errorf("unexpected wildcard relationship with tupleset relation 'document#parent'"),
+				Cause:    fmt.Errorf("the 'user' field must be an object (e.g. document:1) or an 'object#relation' or a typed wildcard (e.g. group:*)"),
 				TupleKey: tuple.NewTupleKey("document:1", "parent", "*"),
 			},
 		},
@@ -448,7 +470,7 @@ func TestValidateTupleForWrite(t *testing.T) {
 			name:  "userset_user_value_in_tupleset_relation",
 			tuple: tuple.NewTupleKey("document:1", "ancestor", "folder:1#parent"),
 			model: &openfgav1.AuthorizationModel{
-				SchemaVersion: typesystem.SchemaVersion1_0,
+				SchemaVersion: typesystem.SchemaVersion1_1,
 				TypeDefinitions: []*openfgav1.TypeDefinition{
 					{
 						Type: "folder",
@@ -518,7 +540,7 @@ func TestValidateTupleForWrite(t *testing.T) {
 			name:  "tupleset_relation_involving_rewrite_returns_error",
 			tuple: tuple.NewTupleKey("document:1", "parent", "folder:1"),
 			model: &openfgav1.AuthorizationModel{
-				SchemaVersion: typesystem.SchemaVersion1_0,
+				SchemaVersion: typesystem.SchemaVersion1_1,
 				TypeDefinitions: []*openfgav1.TypeDefinition{
 					{
 						Type: "folder",
@@ -1003,7 +1025,7 @@ func TestValidateTupleForRead(t *testing.T) {
 			name:  "untyped_wildcard_(1.0_model)",
 			tuple: tuple.NewTupleKey("document:1", "viewer", "*"),
 			model: &openfgav1.AuthorizationModel{
-				SchemaVersion: typesystem.SchemaVersion1_0,
+				SchemaVersion: typesystem.SchemaVersion1_1,
 				TypeDefinitions: []*openfgav1.TypeDefinition{
 					{
 						Type: "document",
@@ -1077,7 +1099,7 @@ func TestValidateTupleForRead(t *testing.T) {
 			name:  "incorrect_user_object_reference_in_tupleset_relation",
 			tuple: tuple.NewTupleKey("document:1", "parent", "someuser"),
 			model: &openfgav1.AuthorizationModel{
-				SchemaVersion: typesystem.SchemaVersion1_0,
+				SchemaVersion: typesystem.SchemaVersion1_1,
 				TypeDefinitions: []*openfgav1.TypeDefinition{
 					{
 						Type: "document",
@@ -1097,7 +1119,7 @@ func TestValidateTupleForRead(t *testing.T) {
 			name:  "untyped_wildcard_value_in_tupleset_relation",
 			tuple: tuple.NewTupleKey("document:1", "parent", "*"),
 			model: &openfgav1.AuthorizationModel{
-				SchemaVersion: typesystem.SchemaVersion1_0,
+				SchemaVersion: typesystem.SchemaVersion1_1,
 				TypeDefinitions: []*openfgav1.TypeDefinition{
 					{
 						Type: "document",
@@ -1117,7 +1139,7 @@ func TestValidateTupleForRead(t *testing.T) {
 			name:  "userset_user_value_in_tupleset_relation",
 			tuple: tuple.NewTupleKey("document:1", "ancestor", "folder:1#parent"),
 			model: &openfgav1.AuthorizationModel{
-				SchemaVersion: typesystem.SchemaVersion1_0,
+				SchemaVersion: typesystem.SchemaVersion1_1,
 				TypeDefinitions: []*openfgav1.TypeDefinition{
 					{
 						Type: "folder",
@@ -1187,7 +1209,7 @@ func TestValidateTupleForRead(t *testing.T) {
 			name:  "tupleset_relation_involving_rewrite_returns_error",
 			tuple: tuple.NewTupleKey("document:1", "parent", "folder:1"),
 			model: &openfgav1.AuthorizationModel{
-				SchemaVersion: typesystem.SchemaVersion1_0,
+				SchemaVersion: typesystem.SchemaVersion1_1,
 				TypeDefinitions: []*openfgav1.TypeDefinition{
 					{
 						Type: "folder",

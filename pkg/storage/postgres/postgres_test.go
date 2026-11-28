@@ -946,7 +946,7 @@ func TestReadAuthorizationModelUnmarshallError(t *testing.T) {
 	defer ds.Close()
 	store := "store"
 	modelID := "foo"
-	schemaVersion := typesystem.SchemaVersion1_0
+	schemaVersion := typesystem.SchemaVersion1_1
 
 	bytes, err := proto.Marshal(&openfgav1.TypeDefinition{Type: "document"})
 	require.NoError(t, err)
@@ -972,7 +972,7 @@ func TestReadAuthorizationModelReturnValue(t *testing.T) {
 	defer ds.Close()
 	store := "store"
 	modelID := "foo"
-	schemaVersion := typesystem.SchemaVersion1_0
+	schemaVersion := typesystem.SchemaVersion1_1
 
 	bytes, err := proto.Marshal(&openfgav1.TypeDefinition{Type: "document"})
 	require.NoError(t, err)
