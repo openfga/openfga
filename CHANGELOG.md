@@ -9,7 +9,7 @@ Try to keep listed changes to a concise bulleted list of simple explanations of 
 ## [Unreleased]
 ### Added
 - Added additional coverage to the check matrix tests, specifically `and` relations combined with `but not` where the leaf is a TTU, userset, or wildcard. [#3446](https://github.com/openfga/openfga/pull/3446)
-- Added `authn.oidc.issuerCAFile` (`--authn-oidc-issuer-ca-file`, `OPENFGA_AUTHN_OIDC_ISSUER_CA_FILE`): a PEM bundle trusted, instead of the system roots, for the OIDC discovery and JWKS requests only. It is re-read when it changes, so a rotated issuer CA is honoured on the next fetch without a restart. [#3438](https://github.com/openfga/openfga/issues/3438)
+- Added `authn.oidc.issuerCAFile` (`--authn-oidc-issuer-ca-file`, `OPENFGA_AUTHN_OIDC_ISSUER_CA_FILE`): a PEM bundle trusted, instead of the system roots, for the OIDC discovery and JWKS requests only. It is re-read when it changes, so a rotated issuer CA is honoured on the next fetch without a restart. [#3455](https://github.com/openfga/openfga/pull/3455)
 
 ## [1.23.0] - 2026-11-20
 ### Added
