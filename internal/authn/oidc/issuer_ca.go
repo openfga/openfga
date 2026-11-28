@@ -2,12 +2,15 @@ package oidc
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"sync"
 
@@ -27,7 +30,8 @@ var ErrIssuerCAFile = errors.New("oidc: invalid issuer CA file")
 // TLS transport is rebuilt only when its contents change, so a rotated CA is honoured on the
 // next fetch without a file watcher. The file is read under the lock, so overlapping fetches
 // install bundles in the order they were read and a slow read of a retired bundle cannot replace
-// a newer one. The bundle is also the root pool for an https:// proxy's own TLS handshake.
+// a newer one. An https:// proxy is not the issuer: its own TLS handshake keeps the base
+// transport's trust (the system roots by default), see proxyAwareTLS.
 type caFileTransport struct {
 	path     string
 	base     *http.Transport
@@ -123,6 +127,7 @@ func (t *caFileTransport) current() (*http.Transport, error) {
 		RootCAs:    pool,
 		MinVersion: tls.VersionTLS12,
 	}
+	proxyAwareTLS(transport, t.base)
 	if t.transport != nil {
 		// Idle connections were verified against the previous bundle.
 		t.transport.CloseIdleConnections()
@@ -139,4 +144,73 @@ func (t *caFileTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	return transport.RoundTrip(req)
+}
+
+// proxyAwareTLS makes transport verify an https:// proxy with base's trust rather than the
+// issuer bundle. Go's net/http verifies both the proxy's handshake and the issuer's (tunnelled
+// through CONNECT, or direct) against transport.TLSClientConfig, so it cannot tell them apart.
+// Instead, the transport's Proxy func records every https:// proxy address it returns, and
+// DialTLSContext, which net/http calls for the first TLS hop (the issuer when there is no
+// proxy, the proxy when there is one), uses base's trust only for a recorded proxy address.
+// The issuer is always verified against the bundle: through a proxy, net/http's own tunnel
+// handshake uses transport.TLSClientConfig. A base with its own DialTLS hook is left as is.
+func proxyAwareTLS(transport, base *http.Transport) {
+	if base.Proxy == nil || base.DialTLSContext != nil || base.DialTLS != nil { //nolint:staticcheck // DialTLS is deprecated but still honoured by net/http.
+		return
+	}
+	var proxies sync.Map
+	baseProxy := base.Proxy
+	transport.Proxy = func(req *http.Request) (*url.URL, error) {
+		u, err := baseProxy(req)
+		if err == nil && u != nil && u.Scheme == "https" {
+			port := u.Port()
+			if port == "" {
+				port = "443"
+			}
+			proxies.Store(net.JoinHostPort(u.Hostname(), port), struct{}{})
+		}
+		return u, err
+	}
+
+	dial := base.DialContext
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+	transport.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		var cfg *tls.Config
+		if _, isProxy := proxies.Load(addr); isProxy {
+			cfg = &tls.Config{MinVersion: tls.VersionTLS12}
+			if base.TLSClientConfig != nil {
+				cfg = base.TLSClientConfig.Clone()
+			}
+			cfg.NextProtos = nil // a proxy is spoken to in HTTP/1.1
+		} else {
+			cfg = transport.TLSClientConfig.Clone()
+		}
+		if cfg.ServerName == "" {
+			host, _, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			cfg.ServerName = host
+		}
+
+		raw, err := dial(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		// net/http applies TLSHandshakeTimeout only to its own handshakes.
+		hctx := ctx
+		if transport.TLSHandshakeTimeout > 0 {
+			var cancel context.CancelFunc
+			hctx, cancel = context.WithTimeout(ctx, transport.TLSHandshakeTimeout)
+			defer cancel()
+		}
+		conn := tls.Client(raw, cfg)
+		if err := conn.HandshakeContext(hctx); err != nil {
+			_ = raw.Close()
+			return nil, err
+		}
+		return conn, nil
+	}
 }

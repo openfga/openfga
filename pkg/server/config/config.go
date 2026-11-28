@@ -229,7 +229,7 @@ type AuthnOIDCConfig struct {
 	Audience       string
 	ClientIDClaims []string
 	// IssuerCAFile is a PEM bundle trusted, instead of the system root pool, for the
-	// OIDC discovery and JWKS requests only, and for an https:// proxy's TLS handshake. It is
+	// OIDC discovery and JWKS requests only; an https:// proxy keeps the system roots. It is
 	// re-read when it changes, and must be replaced atomically (write, then rename).
 	IssuerCAFile string
 }
