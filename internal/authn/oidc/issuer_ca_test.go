@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -299,4 +300,58 @@ func TestCAFileTransport_KeepsLastGoodBundle(t *testing.T) {
 		require.NotSame(t, first, got)
 		require.Equal(t, loaded+1, logs.FilterMessage("OIDC issuer CA bundle loaded").Len())
 	})
+}
+
+// TestCAFileTransport_OverlappingReloadsKeepTheNewerBundle holds one reload inside its file read
+// while the file is rotated again and a second reload starts. The second reload must not finish
+// first and then be overwritten by the slower, older read.
+func TestCAFileTransport_OverlappingReloadsKeepTheNewerBundle(t *testing.T) {
+	ca1 := newTestCA(t, "ca-1")
+	ca2 := newTestCA(t, "ca-2")
+	ca3 := newTestCA(t, "ca-3")
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	writeCAFile(t, caFile, ca1.pem)
+
+	tr, err := newCAFileTransport(caFile, &http.Transport{}, logger.NewNoopLogger())
+	require.NoError(t, err)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var first atomic.Bool
+	tr.readFile = func(path string) ([]byte, error) {
+		b, err := os.ReadFile(path)
+		if first.CompareAndSwap(false, true) {
+			close(started)
+			<-release
+		}
+		return b, err
+	}
+
+	writeCAFile(t, caFile, ca2.pem)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, _ = tr.current() // reads ca-2, then waits
+	}()
+	<-started
+	writeCAFile(t, caFile, ca3.pem)
+	second := make(chan struct{})
+	go func() {
+		defer wg.Done()
+		defer close(second)
+		_, _ = tr.current() // reads ca-3
+	}()
+	// Give an unserialized second reload time to finish before the first is released. A slow
+	// machine can only make this test pass when it should fail, never the reverse.
+	select {
+	case <-second:
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	wg.Wait()
+
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	require.Equal(t, ca3.pem, tr.pem, "an older read must not replace a newer bundle")
 }
