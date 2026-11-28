@@ -25,7 +25,7 @@ func TestReadAuthorizationModelQuery(t *testing.T) {
 	modelID := ulid.Make().String()
 	model := &openfgav1.AuthorizationModel{
 		Id:            modelID,
-		SchemaVersion: typesystem.SchemaVersion1_0,
+		SchemaVersion: typesystem.SchemaVersion1_1,
 		TypeDefinitions: []*openfgav1.TypeDefinition{
 			{
 				Type: "user",

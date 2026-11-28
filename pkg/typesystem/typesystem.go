@@ -30,9 +30,6 @@ var tracer = otel.Tracer("openfga/pkg/typesystem")
 type ctxKey string
 
 const (
-	// SchemaVersion1_0 for the authorization models.
-	SchemaVersion1_0 string = "1.0"
-
 	// SchemaVersion1_1 for the authorization models.
 	SchemaVersion1_1 string = "1.1"
 
@@ -822,7 +819,6 @@ func (t *TypeSystem) PubliclyAssignableReferences(target *openfgav1.RelationRefe
 }
 
 // HasTypeInfo determines if a given objectType-relation pair has associated type information.
-// It checks against the specific schema version and the existence of type information in the relation.
 // Returns true if type information is present and an error if the relation is not found.
 func (t *TypeSystem) HasTypeInfo(objectType, relation string) (bool, error) {
 	r, err := t.GetRelation(objectType, relation)
@@ -830,11 +826,7 @@ func (t *TypeSystem) HasTypeInfo(objectType, relation string) (bool, error) {
 		return false, err
 	}
 
-	if IsSchemaVersionSupported(t.GetSchemaVersion()) && r.GetTypeInfo() != nil {
-		return true, nil
-	}
-
-	return false, nil
+	return r.GetTypeInfo() != nil, nil
 }
 
 // RelationInvolvesIntersection returns true if the provided relation's userset rewrite
@@ -1354,23 +1346,14 @@ func (t *TypeSystem) isUsersetRewriteValid(objectType, relation string, rewrite 
 
 		computedUserset := r.TupleToUserset.GetComputedUserset().GetRelation()
 
-		if IsSchemaVersionSupported(t.GetSchemaVersion()) {
-			// For 1.1 models, relation `computedUserset` has to be defined in one of the types declared by the tupleset's list of allowed types.
-			userTypes := tuplesetRelation.GetTypeInfo().GetDirectlyRelatedUserTypes()
-			for _, rr := range userTypes {
-				if _, err := t.GetRelation(rr.GetType(), computedUserset); err == nil {
-					return nil
-				}
-			}
-			return fmt.Errorf("%w: %s does not appear as a relation in any of the directly related user types %s", ErrRelationUndefined, computedUserset, userTypes)
-		}
-		// For 1.0 models, relation `computedUserset` has to be defined _somewhere_ in the model.
-		for typeName := range t.relations {
-			if _, err := t.GetRelation(typeName, computedUserset); err == nil {
+		// Relation `computedUserset` has to be defined in one of the types declared by the tupleset's list of allowed types.
+		userTypes := tuplesetRelation.GetTypeInfo().GetDirectlyRelatedUserTypes()
+		for _, rr := range userTypes {
+			if _, err := t.GetRelation(rr.GetType(), computedUserset); err == nil {
 				return nil
 			}
 		}
-		return &RelationUndefinedError{ObjectType: "", Relation: computedUserset, Err: ErrRelationUndefined}
+		return fmt.Errorf("%w: %s does not appear as a relation in any of the directly related user types %s", ErrRelationUndefined, computedUserset, userTypes)
 	case *openfgav1.Userset_Union:
 		for _, child := range r.Union.GetChild() {
 			err := t.isUsersetRewriteValid(objectType, relation, child)
