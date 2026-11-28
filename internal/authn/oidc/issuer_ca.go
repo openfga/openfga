@@ -87,8 +87,11 @@ func parseCABundle(pemBytes []byte) (*x509.CertPool, int, error) {
 }
 
 // current returns the transport for the file's current contents. Once a bundle has loaded,
-// an unreadable or invalid file is logged and the last good bundle is kept, so a half-written
-// rotation never drops trust in the issuer.
+// an unreadable or invalid file is logged and the last good bundle is kept, so a file cut off
+// inside a certificate never drops trust in the issuer. A file cut off between two certificates
+// parses as a valid, shorter bundle and is installed, so a rotated bundle must be replaced
+// atomically (written to a new file and renamed over the old one), as Kubernetes Secret and
+// ConfigMap volumes already do.
 func (t *caFileTransport) current() (*http.Transport, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
