@@ -322,7 +322,7 @@ func TestValidateTupleForWrite(t *testing.T) {
 			},
 		},
 		{
-			name:  "untyped_wildcard_(1.0_model)",
+			name:  "untyped_wildcard_rejected_in_1.1_model",
 			tuple: tuple.NewTupleKey("document:1", "viewer", "*"),
 			model: &openfgav1.AuthorizationModel{
 				SchemaVersion: typesystem.SchemaVersion1_1,
@@ -334,6 +334,10 @@ func TestValidateTupleForWrite(t *testing.T) {
 						},
 					},
 				},
+			},
+			expectedError: &tuple.InvalidTupleError{
+				Cause:    fmt.Errorf("the 'user' field must be an object (e.g. document:1) or an 'object#relation' or a typed wildcard (e.g. group:*)"),
+				TupleKey: tuple.NewTupleKey("document:1", "viewer", "*"),
 			},
 		},
 		{

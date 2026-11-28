@@ -1545,7 +1545,7 @@ func TestAuthorizationModelInvalidSchemaVersion(t *testing.T) {
 	mockDatastore := mockstorage.NewMockOpenFGADatastore(mockController)
 
 	mockDatastore.EXPECT().ReadAuthorizationModel(gomock.Any(), store, modelID).AnyTimes().Return(&openfgav1.AuthorizationModel{
-		SchemaVersion: typesystem.SchemaVersion1_1,
+		SchemaVersion: "1.0",
 		TypeDefinitions: []*openfgav1.TypeDefinition{
 			{
 				Type: "user",
