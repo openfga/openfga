@@ -25,11 +25,14 @@ var ErrIssuerCAFile = errors.New("oidc: invalid issuer CA file")
 // discovery fetch at startup, then a JWKS refresh every jwkRefreshInterval, or for an unknown
 // kid at most once per jwkRefreshRateLimit. The file is re-read before each of them and the
 // TLS transport is rebuilt only when its contents change, so a rotated CA is honoured on the
-// next fetch without a file watcher.
+// next fetch without a file watcher. The file is read under the lock, so overlapping fetches
+// install bundles in the order they were read and a slow read of a retired bundle cannot replace
+// a newer one. The bundle is also the root pool for an https:// proxy's own TLS handshake.
 type caFileTransport struct {
-	path   string
-	base   *http.Transport
-	logger logger.Logger
+	path     string
+	base     *http.Transport
+	logger   logger.Logger
+	readFile func(string) ([]byte, error)
 
 	mu        sync.Mutex
 	pem       []byte
@@ -39,7 +42,7 @@ type caFileTransport struct {
 // newCAFileTransport loads path and returns a transport that clones base, replacing only its
 // root CAs. A missing file or an invalid bundle is an error.
 func newCAFileTransport(path string, base *http.Transport, log logger.Logger) (*caFileTransport, error) {
-	t := &caFileTransport{path: path, base: base, logger: log}
+	t := &caFileTransport{path: path, base: base, logger: log, readFile: os.ReadFile}
 	if _, err := t.current(); err != nil {
 		return nil, err
 	}
@@ -87,10 +90,10 @@ func parseCABundle(pemBytes []byte) (*x509.CertPool, int, error) {
 // an unreadable or invalid file is logged and the last good bundle is kept, so a half-written
 // rotation never drops trust in the issuer.
 func (t *caFileTransport) current() (*http.Transport, error) {
-	pemBytes, err := os.ReadFile(t.path)
-
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
+	pemBytes, err := t.readFile(t.path)
 
 	if err == nil && t.transport != nil && bytes.Equal(pemBytes, t.pem) {
 		return t.transport, nil
