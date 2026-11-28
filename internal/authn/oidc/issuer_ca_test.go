@@ -9,10 +9,12 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
@@ -354,4 +356,99 @@ func TestCAFileTransport_OverlappingReloadsKeepTheNewerBundle(t *testing.T) {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
 	require.Equal(t, ca3.pem, tr.pem, "an older read must not replace a newer bundle")
+}
+
+// newConnectProxy starts an https:// forward proxy that tunnels CONNECT requests, serving a
+// certificate from ca, and counts the tunnels it opened.
+func newConnectProxy(t *testing.T, ca *testCA) (*url.URL, *atomic.Int32) {
+	t.Helper()
+	var tunnels atomic.Int32
+	proxy := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect {
+			http.Error(w, "CONNECT only", http.StatusMethodNotAllowed)
+			return
+		}
+		upstream, err := net.Dial("tcp", r.Host)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		hijacker, ok := w.(http.Hijacker)
+		if !ok {
+			_ = upstream.Close()
+			http.Error(w, "no hijack", http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		client, _, err := hijacker.Hijack()
+		if err != nil {
+			_ = upstream.Close()
+			return
+		}
+		tunnels.Add(1)
+		go func() { _, _ = io.Copy(upstream, client); _ = upstream.Close() }()
+		go func() { _, _ = io.Copy(client, upstream); _ = client.Close() }()
+	}))
+	cert := ca.serverCert(t)
+	proxy.TLS = &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		NextProtos: []string{"http/1.1"},
+		GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+			return &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}, Certificates: []tls.Certificate{cert}}, nil
+		},
+	}
+	proxy.StartTLS()
+	t.Cleanup(proxy.Close)
+	u, err := url.Parse(proxy.URL)
+	require.NoError(t, err)
+	return u, &tunnels
+}
+
+// TestCAFileTransport_HTTPSProxyKeepsTheBaseTrust sends the issuer fetch through an https://
+// proxy whose certificate the base transport trusts (standing in for the system roots) but the
+// issuer bundle does not. The proxy's handshake must use the base trust, and the issuer's, made
+// through the tunnel, must still use the bundle.
+func TestCAFileTransport_HTTPSProxyKeepsTheBaseTrust(t *testing.T) {
+	issuerCA := newTestCA(t, "issuer-ca")
+	proxyCA := newTestCA(t, "proxy-ca")
+	proxyURL, tunnels := newConnectProxy(t, proxyCA)
+
+	baseRoots := x509.NewCertPool()
+	baseRoots.AddCert(proxyCA.cert)
+	newClient := func(t *testing.T) *http.Client {
+		t.Helper()
+		caFile := filepath.Join(t.TempDir(), "ca.pem")
+		writeCAFile(t, caFile, issuerCA.pem)
+		base := &http.Transport{
+			Proxy:             http.ProxyURL(proxyURL),
+			TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: baseRoots},
+			ForceAttemptHTTP2: true,
+		}
+		tr, err := newCAFileTransport(caFile, base, logger.NewNoopLogger())
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			if cur, err := tr.current(); err == nil {
+				cur.CloseIdleConnections()
+			}
+		})
+		return &http.Client{Transport: tr, Timeout: 10 * time.Second}
+	}
+
+	t.Run("an_issuer_signed_by_the_bundle_is_reached_through_the_proxy", func(t *testing.T) {
+		_, pubKey := generateJWTSignatureKeys()
+		server, _ := newJWKSTLSTestServer(t, map[string]*rsa.PublicKey{"kid_1": pubKey}, issuerCA.serverCert(t))
+		before := tunnels.Load()
+		res, err := newClient(t).Get(server.server.URL + "/.well-known/openid-configuration")
+		require.NoError(t, err)
+		_ = res.Body.Close()
+		require.Equal(t, http.StatusOK, res.StatusCode)
+		require.Greater(t, tunnels.Load(), before, "the request must go through the proxy")
+	})
+
+	t.Run("an_issuer_trusted_only_by_the_base_is_still_refused", func(t *testing.T) {
+		_, pubKey := generateJWTSignatureKeys()
+		server, _ := newJWKSTLSTestServer(t, map[string]*rsa.PublicKey{"kid_1": pubKey}, proxyCA.serverCert(t))
+		_, err := newClient(t).Get(server.server.URL + "/.well-known/openid-configuration")
+		require.ErrorContains(t, err, "certificate signed by unknown authority")
+	})
 }

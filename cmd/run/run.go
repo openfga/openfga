@@ -205,7 +205,7 @@ func NewRunCommand() *cobra.Command {
 
 	flags.StringSlice("authn-oidc-client-id-claims", defaultConfig.Authn.ClientIDClaims, "the ClientID claims that will be used to parse the clientID - configure in order of priority (first is highest). Defaults to [`azp`, `client_id`]")
 
-	flags.String("authn-oidc-issuer-ca-file", defaultConfig.Authn.IssuerCAFile, "a PEM bundle of CA certificates to trust, instead of the system roots, for the OIDC discovery and JWKS requests only. It also verifies an https:// proxy, so include the proxy's CA if you use one. It is re-read when it changes, so a rotated CA needs no restart; replace it atomically (write a new file and rename it over the old one), as Kubernetes Secret and ConfigMap volumes do, so a reload never reads a partly written bundle")
+	flags.String("authn-oidc-issuer-ca-file", defaultConfig.Authn.IssuerCAFile, "a PEM bundle of CA certificates to trust, instead of the system roots, for the OIDC discovery and JWKS requests only. An https:// proxy keeps the system roots. It is re-read when it changes, so a rotated CA needs no restart; replace it atomically (write a new file and rename it over the old one), as Kubernetes Secret and ConfigMap volumes do, so a reload never reads a partly written bundle")
 
 	flags.String("datastore-engine", defaultConfig.Datastore.Engine, "the datastore engine that will be used for persistence")
 
