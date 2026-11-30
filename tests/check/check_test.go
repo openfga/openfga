@@ -58,6 +58,20 @@ func TestMatrixMysql(t *testing.T) {
 //	runMatrixWithEngine(t, "sqlite")
 //}
 
+// Exercises the new weight-1 SQL strategy end-to-end against an in-memory sqlite datastore
+// (Docker-free, no file contention).
+func TestMatrixSqliteSQLStrategy(t *testing.T) {
+	t.Cleanup(func() {
+		goleak.VerifyNone(t)
+	})
+	client := tests.BuildClientInterfaceInMemorySqlite(t, []string{
+		config.ExperimentalWeightedGraphCheck,
+		config.ExperimentalCheckSQLOptimizations,
+		config.ExperimentalInlineExpressions,
+	})
+	RunMatrixTests(t, "sqlite", "weighted graph + sql optimizations", client)
+}
+
 func runMatrixWithEngine(t *testing.T, engine string) {
 	t.Cleanup(func() {
 		goleak.VerifyNone(t)

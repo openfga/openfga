@@ -18,15 +18,10 @@ w1 := Subproblem{
 	ObjectType:     "document",
 	ObjectRelation: "viewer",
 	Rewrite: []RewriteNode{
-		// 0 (root): (This ∩ owner) \ editor
 		{Kind: RewriteExclusion, Children: []int32{1, 4}},
-		// 1: This ∩ owner
 		{Kind: RewriteIntersection, Children: []int32{2, 3}},
-		// 2: document#viewer@[user]
 		{Kind: RewriteThis, SubjectType: "user"},
-		// 3: document#owner@[user]
 		{Kind: RewriteComputed, Relation: "owner", SubjectType: "user"},
-		// 4: document#editor@[user]
 		{Kind: RewriteComputed, Relation: "editor", SubjectType: "user"},
 	},
 }
