@@ -9,6 +9,7 @@ Try to keep listed changes to a concise bulleted list of simple explanations of 
 ## [Unreleased]
 ### Added
 - Added additional coverage to the check matrix tests, specifically `and` relations combined with `but not` where the leaf is a TTU, userset, or wildcard. [#3446](https://github.com/openfga/openfga/pull/3446)
+- Added a `SingleflightTupleReader` which runs `Querier.Execute` statements once and buffers + shares their rows between callers. Statements with `HIGHER_CONSISTENCY` are never shared. Only hooked up in experimental `weighted_graph_check` (but no `Querier.Execute` callers yet). [#3456](https://github.com/openfga/openfga/pull/3456)
 
 ## [1.23.0] - 2026-11-20
 ### Added
