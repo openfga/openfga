@@ -63,6 +63,13 @@ const unconditionalPrefix = `SELECT EXISTS (
 // Each This/Computed leaf becomes a COUNT(*) FILTER on its (relation, _user)
 // pair, which scopes a wildcard _user to only the edge that allows it; the set
 // operators combine those per-leaf booleans in the HAVING clause.
+//
+// The WHERE's `_user = ANY(...)` is only a permissive pre-filter (the union of
+// all leaf subjects) and does NOT enforce legality on its own — the per-leaf
+// FILTER does. This matters because model changes do not retro-invalidate
+// tuples: e.g. narrowing `editor: [user:*]` to `editor: [user]` leaves a stale
+// `#editor@user:*` row that the broad pre-filter still returns, but the editor
+// leaf's `_user = <type>:<id>` FILTER correctly refuses to count it.
 func (a *Adapter) resolveUnconditionalDirect(
 	ctx context.Context,
 	storeID string,
