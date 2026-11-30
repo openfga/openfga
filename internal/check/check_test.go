@@ -271,25 +271,23 @@ func TestResolveUnion(t *testing.T) {
 func TestGatherLogicalEdges(t *testing.T) {
 	// describe renders each LogicalEdge as a comparable string so results can be asserted
 	// with ElementsMatch; ordering is intentionally ignored since GatherLogicalEdges does
-	// not preserve edge ordering. A GroupEdge is rendered as "group:[<sorted to labels>]"
-	// and a SingleEdge as "single:<to label>".
+	// not preserve edge ordering. A group LogicalEdge is rendered as "group:[<sorted to labels>]"
+	// and a single LogicalEdge as "single:<to label>".
 	describe := func(t *testing.T, les []LogicalEdge) []string {
 		t.Helper()
 		out := make([]string, 0, len(les))
 		for _, le := range les {
-			switch e := le.(type) {
-			case *SingleEdge:
-				out = append(out, "single:"+(*authzGraph.WeightedAuthorizationModelEdge)(e).GetTo().GetUniqueLabel())
-			case *GroupEdge:
-				labels := make([]string, 0, len(e.Edges))
-				for _, edge := range e.Edges {
-					labels = append(labels, edge.GetTo().GetUniqueLabel())
-				}
-				sort.Strings(labels)
-				out = append(out, "group:["+strings.Join(labels, ",")+"]")
-			default:
-				t.Fatalf("unexpected LogicalEdge type %T", le)
+			if le.Node == nil {
+				require.Len(t, le.Edges, 1, "single LogicalEdge must have exactly one edge")
+				out = append(out, "single:"+le.Edges[0].GetTo().GetUniqueLabel())
+				continue
 			}
+			labels := make([]string, 0, len(le.Edges))
+			for _, edge := range le.Edges {
+				labels = append(labels, edge.GetTo().GetUniqueLabel())
+			}
+			sort.Strings(labels)
+			out = append(out, "group:["+strings.Join(labels, ",")+"]")
 		}
 		return out
 	}
@@ -337,7 +335,7 @@ func TestGatherLogicalEdges(t *testing.T) {
 			expected: []string{"single:group#member"},
 		},
 		{
-			// node weight-1: all edges are weight-1 and combined into a single GroupEdge.
+			// node weight-1: all edges are weight-1 and combined into one group LogicalEdge.
 			name: "node_weight_one_multiple_edges_returns_single_group_edge",
 			model: `
 				model
@@ -354,7 +352,7 @@ func TestGatherLogicalEdges(t *testing.T) {
 			expected: []string{"group:[user,user]"},
 		},
 		{
-			// node weight > 1 with no weight-1 edges: every edge becomes its own SingleEdge.
+			// node weight > 1 with no weight-1 edges: every edge becomes its own single LogicalEdge.
 			name: "split_zero_weight_one_edges",
 			model: `
 				model
@@ -377,7 +375,7 @@ func TestGatherLogicalEdges(t *testing.T) {
 		},
 		{
 			// node weight > 1 with exactly one weight-1 edge: the lone weight-1 edge becomes a
-			// SingleEdge (not a GroupEdge), alongside the weight-2 edge as its own SingleEdge.
+			// single LogicalEdge (not a group LogicalEdge), alongside the weight-2 edge as its own single LogicalEdge.
 			name: "split_single_weight_one_edge",
 			model: `
 				model
@@ -397,7 +395,7 @@ func TestGatherLogicalEdges(t *testing.T) {
 		},
 		{
 			// node weight > 1 with two weight-1 edges: the weight-1 edges are combined into a
-			// single GroupEdge, and the weight-2 edge is its own SingleEdge.
+			// one group LogicalEdge, and the weight-2 edge is its own single LogicalEdge.
 			name: "split_multiple_weight_one_edges",
 			model: `
 				model
@@ -471,7 +469,7 @@ func TestGatherLogicalEdges(t *testing.T) {
 	})
 
 	t.Run("recursive_flatten_groups_same_weight_one_edges", func(t *testing.T) {
-		// A GroupEdge is cached under NodeCacheKey(node), so ResolveRecursive (which flattens
+		// A group LogicalEdge is cached under NodeCacheKey(node), so ResolveRecursive (which flattens
 		// node while skipping the recursive relation) must group the same weight-1 edges that
 		// ResolveUnion's full flatten of node would.
 		models := map[string]string{
@@ -760,6 +758,63 @@ func TestResolveUnionEdges(t *testing.T) {
 		require.Nil(t, res)
 	})
 
+	t.Run("invalid_logical_edge_returns_error_before_resolving", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		storeID := ulid.Make().String()
+		// No datastore expectations: no edge may be resolved once an invalid edge is found.
+		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
+		mockCache := mocks.NewMockInMemoryCache[any](ctrl)
+
+		model := testutils.MustTransformDSLToProtoWithID(`
+           model
+             schema 1.1
+           type user
+           type group
+             relations
+               define member: [user] or admin
+               define admin: [user]
+       `)
+
+		mg, err := modelgraph.New(model)
+		require.NoError(t, err)
+
+		resolver := New(Config{
+			Model:            mg,
+			Datastore:        mockDatastore,
+			Cache:            mockCache,
+			ConcurrencyLimit: 10,
+		})
+
+		req, err := NewRequest(RequestParams{
+			StoreID:  storeID,
+			Model:    mg,
+			TupleKey: tuple.NewTupleKey("group:1", "member", "user:maria"),
+		})
+		require.NoError(t, err)
+
+		mockCache.EXPECT().Get(NodeCacheKey(req, node)).Return(nil).Times(1)
+		mockCache.EXPECT().Get(EdgeCacheKey(req, edges[0])).Return(nil).Times(1)
+		mockCache.EXPECT().Get(EdgeCacheKey(req, edges[1])).Return(nil).Times(1)
+
+		edges, err := mg.FlattenNode(node, "user", false, "")
+		require.NoError(t, err)
+		require.Len(t, edges, 2)
+
+		// The valid edge is looked up in the cache before the invalid one is reached.
+		mockCache.EXPECT().Get(EdgeCacheKey(req, edges[0])).Return(nil).Times(1)
+
+		logicalEdges := []LogicalEdge{
+			{Edges: []*authzGraph.WeightedAuthorizationModelEdge{edges[0]}},
+			{Edges: edges}, // more than one edge without a Node
+		}
+
+		res, err := resolver.ResolveUnionEdges(context.Background(), req, logicalEdges, nil)
+		require.ErrorIs(t, err, ErrInvalidLogicalEdge)
+		require.Nil(t, res)
+	})
+
 	t.Run("empty_edges", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
@@ -995,6 +1050,124 @@ func (s *alwaysFalseNilErrStrategy) TTU(_ context.Context, _ *Request, _ *authzG
 		defer s.done()
 	}
 	return &Response{Allowed: false}, nil
+}
+
+func TestResolveLogicalEdge_SQLOptimizationsFlag(t *testing.T) {
+	// group#member fans out into multiple weight-1 edges, so ResolveLogicalEdge routes it
+	// through a GroupStrategy (the SQL-gated path) rather than a single-edge resolution.
+	model := testutils.MustTransformDSLToProtoWithID(`
+		model
+		  schema 1.1
+		type user
+		type group
+		  relations
+		    define member: [user] or admin
+		    define admin: [user]
+	`)
+
+	mg, err := modelgraph.New(model)
+	require.NoError(t, err)
+
+	node, ok := mg.GetNodeByID("group#member")
+	require.True(t, ok)
+
+	t.Run("flag_off_uses_default_and_skips_planner_and_sql", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		storeID := ulid.Make().String()
+
+		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
+		// A non-nil querier normally makes the SQL strategy eligible; the disabled flag must
+		// still force the default strategy.
+		mockDatastore.EXPECT().Querier(gomock.Any()).Return(&fakeQuerier{}).AnyTimes()
+
+		// No expectations: the planner must not be consulted.
+		mockPlanner := mocks.NewMockManager(ctrl)
+
+		defaultStrategy := NewMockGroupStrategy(ctrl)
+		sqlStrategy := NewMockGroupStrategy(ctrl)
+
+		defaultStrategy.EXPECT().Union(gomock.Any(), gomock.Any(), gomock.Any()).Return(&Response{Allowed: true}, nil).Times(1)
+
+		resolver := New(Config{
+			Model:                   mg,
+			Datastore:               mockDatastore,
+			Cache:                   storage.NewNoopCache(),
+			Planner:                 mockPlanner,
+			ConcurrencyLimit:        10,
+			SQLOptimizationsEnabled: false,
+		})
+		resolver.groupStrategies = map[string]GroupStrategy{
+			DefaultStrategyName: defaultStrategy,
+			SQLStrategyName:     sqlStrategy,
+		}
+
+		req, err := NewRequest(RequestParams{
+			StoreID:  storeID,
+			Model:    mg,
+			TupleKey: tuple.NewTupleKey("group:1", "member", "user:maria"),
+		})
+		require.NoError(t, err)
+		edges, err := mg.FlattenNode(node, req.GetUserType(), req.IsTypedWildcard(), "")
+		require.NoError(t, err)
+
+		res, err := resolver.ResolveLogicalEdge(context.Background(), req, &GroupEdge{Node: node, Edges: edges}, nil)
+		require.NoError(t, err)
+		require.True(t, res.GetAllowed())
+	})
+
+	t.Run("flag_on_offers_sql_candidate_to_planner", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		storeID := ulid.Make().String()
+
+		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
+		mockDatastore.EXPECT().Querier(gomock.Any()).Return(&fakeQuerier{}).AnyTimes()
+
+		mockPlanner := mocks.NewMockManager(ctrl)
+		mockSelector := mocks.NewMockSelector(ctrl)
+
+		mockPlanner.EXPECT().GetPlanSelector(gomock.Any()).Return(mockSelector).Times(1)
+		mockSelector.EXPECT().Select(gomock.Any()).DoAndReturn(func(candidates map[string]*planner.PlanConfig) *planner.PlanConfig {
+			require.Contains(t, candidates, DefaultStrategyName)
+			require.Contains(t, candidates, SQLStrategyName)
+			return SQLPlan
+		}).Times(1)
+		mockSelector.EXPECT().UpdateStats(SQLPlan, gomock.Any()).Times(1)
+
+		defaultStrategy := NewMockGroupStrategy(ctrl)
+		sqlStrategy := NewMockGroupStrategy(ctrl)
+
+		sqlStrategy.EXPECT().Union(gomock.Any(), gomock.Any(), gomock.Any()).Return(&Response{Allowed: true}, nil).Times(1)
+
+		resolver := New(Config{
+			Model:                   mg,
+			Datastore:               mockDatastore,
+			Cache:                   storage.NewNoopCache(),
+			Planner:                 mockPlanner,
+			ConcurrencyLimit:        10,
+			SQLOptimizationsEnabled: true,
+		})
+		resolver.groupStrategies = map[string]GroupStrategy{
+			DefaultStrategyName: defaultStrategy,
+			SQLStrategyName:     sqlStrategy,
+		}
+
+		req, err := NewRequest(RequestParams{
+			StoreID:  storeID,
+			Model:    mg,
+			TupleKey: tuple.NewTupleKey("group:1", "member", "user:maria"),
+		})
+		require.NoError(t, err)
+		edges, err := mg.FlattenNode(node, req.GetUserType(), req.IsTypedWildcard(), "")
+		require.NoError(t, err)
+
+		res, err := resolver.ResolveLogicalEdge(context.Background(), req, &GroupEdge{Node: node, Edges: edges}, nil)
+		require.NoError(t, err)
+		require.True(t, res.GetAllowed())
+	})
 }
 
 func TestResolveRecursive(t *testing.T) {
@@ -1455,7 +1628,7 @@ func TestResolveIntersection(t *testing.T) {
 
 	t.Run("groups_weight_one_edges_alongside_higher_weight_edge", func(t *testing.T) {
 		// The intersection has weight 2 for user: owner and editor (weight-1) are grouped into
-		// one GroupEdge, while member from parent (weight-2) stays a separate SingleEdge.
+		// one group LogicalEdge, while member from parent (weight-2) stays a separate single LogicalEdge.
 		model := testutils.MustTransformDSLToProtoWithID(`
 			model
 			  schema 1.1
@@ -1520,9 +1693,9 @@ func TestResolveIntersection(t *testing.T) {
 				require.True(t, ok)
 				logicalEdges := resolver.GatherLogicalEdges(req, node, edges)
 				require.Len(t, logicalEdges, 2)
-				require.IsType(t, &GroupEdge{}, logicalEdges[0])
-				require.Len(t, logicalEdges[0].(*GroupEdge).Edges, 2)
-				require.IsType(t, &SingleEdge{}, logicalEdges[1])
+				require.NotNil(t, logicalEdges[0].Node)
+				require.Len(t, logicalEdges[0].Edges, 2)
+				require.Nil(t, logicalEdges[1].Node)
 
 				res, err := resolver.ResolveIntersection(context.Background(), req, node)
 				require.NoError(t, err)
@@ -1532,7 +1705,7 @@ func TestResolveIntersection(t *testing.T) {
 	})
 
 	t.Run("resolves_nested_union_operand_as_group_edge", func(t *testing.T) {
-		// (a or b) is a weight-1 union operator node; resolving it produces a GroupEdge on the union
+		// (a or b) is a weight-1 union operator node; resolving it produces a group LogicalEdge on the union
 		// operator node rather than on a relation node.
 		model := testutils.MustTransformDSLToProtoWithID(`
 			model
@@ -2053,6 +2226,159 @@ func TestResolveExclusion(t *testing.T) {
 		require.True(t, res.GetAllowed())
 	})
 
+	t.Run("returns_base_result_when_subtract_has_no_path", func(t *testing.T) {
+		// banned has no path for type user, so only the base edge is resolved and its
+		// result (or error) is the result of the exclusion.
+		dbErr := errors.New("database error")
+		tests := []struct {
+			name        string
+			readErr     error
+			expected    bool
+			expectedErr error
+		}{
+			{
+				name:     "base_false",
+				readErr:  storage.ErrNotFound,
+				expected: false,
+			},
+			{
+				name:        "base_error",
+				readErr:     dbErr,
+				expectedErr: dbErr,
+			},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				ctrl := gomock.NewController(t)
+				defer ctrl.Finish()
+
+				storeID := ulid.Make().String()
+				mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
+				mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+
+				model := testutils.MustTransformDSLToProtoWithID(`
+					model
+					  schema 1.1
+					type user
+					type usergroup
+					type document
+					  relations
+					    define editor: [user]
+					    define banned: [usergroup]
+					    define viewer: editor but not banned`)
+
+				mg, err := modelgraph.New(model)
+				require.NoError(t, err)
+
+				resolver := New(Config{
+					Model:            mg,
+					Datastore:        mockDatastore,
+					Cache:            storage.NewNoopCache(),
+					ConcurrencyLimit: 10,
+				})
+
+				req, err := NewRequest(RequestParams{
+					StoreID:  storeID,
+					Model:    mg,
+					TupleKey: tuple.NewTupleKey("document:1", "viewer", "user:maria"),
+				})
+				require.NoError(t, err)
+
+				// Only the base (editor) edge is read; banned is pruned.
+				mockDatastore.EXPECT().ReadUserTuple(gomock.Any(), storeID, gomock.Any(), gomock.Any()).
+					DoAndReturn(func(_ context.Context, _ string, filter storage.ReadUserTupleFilter, _ storage.ReadUserTupleOptions) (*openfgav1.Tuple, error) {
+						require.Equal(t, "editor", filter.Relation)
+						return nil, tt.readErr
+					}).Times(1)
+
+				edges, ok := mg.GetEdgesFromNodeID("document#viewer")
+				require.True(t, ok)
+
+				res, err := resolver.ResolveExclusion(context.Background(), req, edges[0].GetTo())
+				if tt.expectedErr != nil {
+					require.ErrorIs(t, err, tt.expectedErr)
+					require.Nil(t, res)
+					return
+				}
+				require.NoError(t, err)
+				require.Equal(t, tt.expected, res.GetAllowed())
+			})
+		}
+	})
+
+	t.Run("weight_one_base_and_subtract_resolve_as_one_group_exclusion", func(t *testing.T) {
+		// Both edges are weight-1, so they are grouped on the exclusion node and the group
+		// strategy's Exclusion result (or error) is returned unchanged.
+		strategyErr := errors.New("strategy error")
+		tests := []struct {
+			name        string
+			res         *Response
+			err         error
+			expectedErr error
+		}{
+			{name: "allowed", res: &Response{Allowed: true}},
+			{name: "denied", res: &Response{Allowed: false}},
+			{name: "error", err: strategyErr, expectedErr: strategyErr},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				ctrl := gomock.NewController(t)
+				defer ctrl.Finish()
+
+				model := testutils.MustTransformDSLToProtoWithID(`
+					model
+					  schema 1.1
+					type user
+					type document
+					  relations
+					    define editor: [user]
+					    define banned: [user]
+					    define viewer: editor but not banned`)
+
+				mg, err := modelgraph.New(model)
+				require.NoError(t, err)
+
+				edges, ok := mg.GetEdgesFromNodeID("document#viewer")
+				require.True(t, ok)
+				exclusionNode := edges[0].GetTo()
+
+				exclusionEdges, ok := mg.GetEdgesFromNode(exclusionNode)
+				require.True(t, ok)
+
+				mockGroupStrategy := NewMockGroupStrategy(ctrl)
+				mockGroupStrategy.EXPECT().
+					Exclusion(gomock.Any(), gomock.Any(), &LogicalEdge{Node: exclusionNode, Edges: exclusionEdges}).
+					Return(tt.res, tt.err).Times(1)
+
+				resolver := New(Config{
+					Model:            mg,
+					Datastore:        mocks.NewMockRelationshipTupleReader(ctrl),
+					Cache:            storage.NewNoopCache(),
+					ConcurrencyLimit: 10,
+					GroupStrategies:  map[string]GroupStrategy{DefaultStrategyName: mockGroupStrategy},
+				})
+
+				req, err := NewRequest(RequestParams{
+					StoreID:  ulid.Make().String(),
+					Model:    mg,
+					TupleKey: tuple.NewTupleKey("document:1", "viewer", "user:maria"),
+				})
+				require.NoError(t, err)
+
+				res, err := resolver.ResolveExclusion(context.Background(), req, exclusionNode)
+				if tt.expectedErr != nil {
+					require.ErrorIs(t, err, tt.expectedErr)
+					require.Nil(t, res)
+					return
+				}
+				require.NoError(t, err)
+				require.Equal(t, tt.res.GetAllowed(), res.GetAllowed())
+			})
+		}
+	})
+
 	t.Run("returns_error_when_wildcard_request", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
@@ -2096,7 +2422,7 @@ func TestResolveExclusion(t *testing.T) {
 
 		res, err := resolver.ResolveRewrite(context.Background(), req, edges[0].GetTo(), nil)
 		require.Error(t, err)
-		require.ErrorContains(t, err, "wildcard request cannot be resolved when intersection or exclusion is involved")
+		require.ErrorIs(t, err, ErrWildcardInvalidRequest)
 		require.Nil(t, res)
 	})
 
@@ -2245,7 +2571,7 @@ func TestResolveExclusion(t *testing.T) {
 			mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
 			mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
 
-			// weight-2 base and weight-1 subtract, so they are resolved as two separate SingleEdges.
+			// weight-2 base and weight-1 subtract, so they are resolved as two separate single LogicalEdges.
 			model := testutils.MustTransformDSLToProtoWithID(`
 				model
 					schema 1.1
@@ -7070,6 +7396,77 @@ func TestNodeCacheKey_CollisionFreedom(t *testing.T) {
 	}
 }
 
+func TestLogicalEdge_CacheKey(t *testing.T) {
+	mg, err := modelgraph.New(testutils.MustTransformDSLToProtoWithID(`
+		model
+		  schema 1.1
+		type user
+		type group
+		  relations
+		    define member: [user] or admin
+		    define admin: [user]`))
+	require.NoError(t, err)
+
+	req, err := NewRequest(RequestParams{
+		StoreID:  ulid.Make().String(),
+		Model:    mg,
+		TupleKey: tuple.NewTupleKey("group:1", "member", "user:maria"),
+	})
+	require.NoError(t, err)
+
+	node, ok := mg.GetNodeByID("group#member")
+	require.True(t, ok)
+
+	edges, err := mg.FlattenNode(node, "user", false, "")
+	require.NoError(t, err)
+	require.Len(t, edges, 2)
+
+	tests := []struct {
+		name        string
+		edge        LogicalEdge
+		expected    keys.Key
+		expectedErr error
+	}{
+		{
+			name:     "single_edge_without_node",
+			edge:     LogicalEdge{Edges: edges[:1]},
+			expected: EdgeCacheKey(req, edges[0]),
+		},
+		{
+			name:     "single_edge_with_node_uses_edge_key",
+			edge:     LogicalEdge{Node: node, Edges: edges[:1]},
+			expected: EdgeCacheKey(req, edges[0]),
+		},
+		{
+			name:     "group_uses_node_key",
+			edge:     LogicalEdge{Node: node, Edges: edges},
+			expected: NodeCacheKey(req, node),
+		},
+		{
+			name:        "multiple_edges_without_node",
+			edge:        LogicalEdge{Edges: edges},
+			expectedErr: ErrInvalidLogicalEdge,
+		},
+		{
+			name:        "no_edges_without_node",
+			edge:        LogicalEdge{},
+			expectedErr: ErrInvalidLogicalEdge,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			key, err := tt.edge.CacheKey(req)
+			if tt.expectedErr != nil {
+				require.ErrorIs(t, err, tt.expectedErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.expected, key)
+		})
+	}
+}
+
 // TestCheck_NestedRecursiveRelations is a regression test for
 // https://github.com/openfga/openfga/issues/3195.
 //
@@ -7304,6 +7701,85 @@ func TestCheck_MultiBranchRecursionOnSameRelation(t *testing.T) {
 			res, err := resolver.ResolveCheck(context.Background(), req)
 			require.NoError(t, err)
 			require.Equal(t, tt.expected.GetAllowed(), res.GetAllowed())
+		})
+	}
+}
+
+func TestCheck_LogicalDirectGroupingOperand(t *testing.T) {
+	tests := []struct {
+		name   string
+		dsl    string
+		tuples []*openfgav1.TupleKey
+	}{
+		{
+			name: "exclusion_base_is_multi_type_direct_assignment",
+			dsl: `
+				model
+				  schema 1.1
+				type user
+				type document
+				  relations
+				    define blocked: [user]
+				    define viewer: [user, user:*] but not blocked`,
+			tuples: []*openfgav1.TupleKey{tuple.NewTupleKey("document:1", "viewer", "user:maria")},
+		},
+		{
+			name: "intersection_operand_is_multi_type_direct_assignment",
+			dsl: `
+				model
+				  schema 1.1
+				type user
+				type document
+				  relations
+				    define c: [user]
+				    define viewer: [user, user:*] and c`,
+			tuples: []*openfgav1.TupleKey{
+				tuple.NewTupleKey("document:1", "viewer", "user:maria"),
+				tuple.NewTupleKey("document:1", "c", "user:maria"),
+			},
+		},
+		{
+			// control: union flattens through the grouping node, so it never reaches ResolveLogicalEdge with it
+			name: "control_union_with_multi_type_direct_assignment",
+			dsl: `
+				model
+				  schema 1.1
+				type user
+				type document
+				  relations
+				    define c: [user]
+				    define viewer: [user, user:*] or c`,
+			tuples: []*openfgav1.TupleKey{tuple.NewTupleKey("document:1", "viewer", "user:maria")},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mg, err := modelgraph.New(testutils.MustTransformDSLToProtoWithID(tt.dsl))
+			require.NoError(t, err)
+
+			ds := memory.New()
+			storeID := ulid.Make().String()
+			require.NoError(t, ds.Write(context.Background(), storeID, nil, tt.tuples))
+
+			resolver := New(Config{
+				Model:            mg,
+				Datastore:        ds,
+				Cache:            storage.NewNoopCache(),
+				Planner:          planner.New(&planner.Config{}),
+				ConcurrencyLimit: 10,
+			})
+
+			req, err := NewRequest(RequestParams{
+				StoreID:  storeID,
+				Model:    mg,
+				TupleKey: tuple.NewTupleKey("document:1", "viewer", "user:maria"),
+			})
+			require.NoError(t, err)
+
+			res, err := resolver.ResolveCheck(context.Background(), req)
+			require.NoError(t, err, "ResolveCheck must not fail for a valid model/tuple")
+			require.True(t, res.GetAllowed())
 		})
 	}
 }
