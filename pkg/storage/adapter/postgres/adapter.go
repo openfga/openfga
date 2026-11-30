@@ -21,6 +21,8 @@ type DBTX interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
+var _ adapter.Resolver = (*Adapter)(nil)
+
 type Adapter struct {
 	db DBTX
 }

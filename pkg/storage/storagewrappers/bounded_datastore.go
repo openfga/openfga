@@ -2,7 +2,6 @@ package storagewrappers
 
 import (
 	"context"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -16,7 +15,7 @@ import (
 	"github.com/openfga/openfga/internal/build"
 	"github.com/openfga/openfga/pkg/storage"
 	"github.com/openfga/openfga/pkg/storage/adapter"
-	"github.com/openfga/openfga/pkg/storage/adapter/query"
+	"github.com/openfga/openfga/pkg/storage/adapter/ast"
 )
 
 const timeWaitingAttribute = "datastore_time_waiting"
@@ -50,7 +49,7 @@ var (
 	_ storage.RelationshipTupleReader = (*BoundedTupleReader)(nil)
 	_ StorageInstrumentation          = (*BoundedTupleReader)(nil)
 	_ storage.TupleIterator           = (*countingTupleIterator)(nil)
-	_ adapter.Rows                    = (*boundedRows)(nil)
+	_ adapter.Resolver                = (*boundedResolver)(nil)
 
 	concurrentReadDelayMsHistogram = promauto.NewHistogramVec(prometheus.HistogramOpts{
 		Namespace:                       build.ProjectName,
@@ -73,45 +72,22 @@ var (
 	}, []string{"operation", "method"})
 )
 
-type boundedQuerier struct {
+type boundedResolver struct {
 	*BoundedTupleReader
-	adapter.Querier
+	adapter.Resolver
 }
 
-// Execute holds the concurrency slot until the returned Rows are drained or closed, since they
-// retain the connection.
-func (q *boundedQuerier) Execute(ctx context.Context, stmt *query.Statement) (adapter.Rows, error) {
-	if err := q.bound(ctx, "Querier"); err != nil {
-		return nil, err
+// Resolve holds a concurrency slot for the duration of the synchronous resolve, releasing it
+// before returning. Bounding caps concurrent datastore queries, not the number of rows returned.
+func (r *boundedResolver) Resolve(ctx context.Context, storeID string, sub ast.Subproblem, subjectID string, objectIDs ...string) (bool, []adapter.TupleRow, error) {
+	if err := r.bound(ctx, "Resolver"); err != nil {
+		return false, nil, err
 	}
-	rows, err := q.Querier.Execute(ctx, stmt)
-	if err != nil {
-		q.done()
-		return nil, err
-	}
-	return &boundedRows{Rows: rows, release: q.done, counter: &q.countItems}, nil
-}
+	defer r.done()
 
-type boundedRows struct {
-	adapter.Rows
-	release func()
-	once    sync.Once
-	counter *atomic.Uint64
-}
-
-func (r *boundedRows) Next() bool {
-	ok := r.Rows.Next()
-	if !ok {
-		r.once.Do(r.release)
-		return false
-	}
-	r.counter.Add(1)
-	return true
-}
-
-func (r *boundedRows) Close() error {
-	defer r.once.Do(r.release)
-	return r.Rows.Close()
+	allowed, rows, err := r.Resolver.Resolve(ctx, storeID, sub, subjectID, objectIDs...)
+	r.countItems.Add(uint64(len(rows)))
+	return allowed, rows, err
 }
 
 type BoundedTupleReader struct {
@@ -128,7 +104,7 @@ type BoundedTupleReader struct {
 }
 
 // NewBoundedTupleReader returns a wrapper over a datastore that makes sure that there are, at most,
-// op.Concurrency concurrent calls to Read, ReadUserTuple, ReadUsersetTuples, and Querier.Execute.
+// op.Concurrency concurrent calls to Read, ReadUserTuple, ReadUsersetTuples, and Resolver.Resolve.
 // Consumers can then rest assured that one client will not hoard all the database connections available.
 // If op.ThrottlingEnabled, calls beyond op.ThrottleThreshold additionally incur op.ThrottleDuration of latency.
 func NewBoundedTupleReader(wrapped storage.RelationshipTupleReader, op *Operation) *BoundedTupleReader {
@@ -152,13 +128,13 @@ func (b *BoundedTupleReader) GetMetadata() Metadata {
 	}
 }
 
-// Querier returns a concurrency-bounded Querier, or nil if the delegate's is nil.
-func (b *BoundedTupleReader) Querier(consistency openfgav1.ConsistencyPreference) adapter.Querier {
-	inner := b.RelationshipTupleReader.Querier(consistency)
+// Resolver returns a concurrency-bounded Resolver, or nil if the delegate's is nil.
+func (b *BoundedTupleReader) Resolver(consistency openfgav1.ConsistencyPreference) adapter.Resolver {
+	inner := b.RelationshipTupleReader.Resolver(consistency)
 	if inner == nil {
 		return nil
 	}
-	return &boundedQuerier{b, inner}
+	return &boundedResolver{b, inner}
 }
 
 // ReadUserTuple tries to return one tuple that matches the provided key exactly.

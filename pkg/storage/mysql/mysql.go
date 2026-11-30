@@ -193,8 +193,8 @@ func (s *Datastore) getSQLDB(consistency openfgav1.ConsistencyPreference) *sql.D
 	return s.primaryDB
 }
 
-// Querier see [storage.RelationshipTupleReader].Querier.
-func (s *Datastore) Querier(_ openfgav1.ConsistencyPreference) adapter.Querier {
+// Resolver see [storage.RelationshipTupleReader].Resolver.
+func (s *Datastore) Resolver(_ openfgav1.ConsistencyPreference) adapter.Resolver {
 	return nil
 }
 

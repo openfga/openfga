@@ -3,7 +3,6 @@ package storagewrappers
 import (
 	"context"
 	"errors"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,7 +18,7 @@ import (
 	"github.com/openfga/openfga/internal/utils/apimethod"
 	"github.com/openfga/openfga/pkg/storage"
 	"github.com/openfga/openfga/pkg/storage/adapter"
-	"github.com/openfga/openfga/pkg/storage/adapter/query"
+	"github.com/openfga/openfga/pkg/storage/adapter/ast"
 	"github.com/openfga/openfga/pkg/storage/memory"
 	"github.com/openfga/openfga/pkg/tuple"
 )
@@ -217,148 +216,91 @@ func TestBoundedConcurrencyWrapper_Exits_Early_If_Context_Error(t *testing.T) {
 	}
 }
 
-// fakeQuerier is an adapter.Querier that returns preconfigured results.
-type fakeQuerier struct {
-	rows adapter.Rows
-	err  error
+// fakeResolver is an adapter.Resolver that returns preconfigured results and records that it ran.
+type fakeResolver struct {
+	allowed bool
+	rows    []adapter.TupleRow
+	err     error
+	called  bool
 }
 
-func (q *fakeQuerier) Execute(context.Context, *query.Statement) (adapter.Rows, error) {
-	return q.rows, q.err
+func (r *fakeResolver) Resolve(context.Context, string, ast.Subproblem, string, ...string) (bool, []adapter.TupleRow, error) {
+	r.called = true
+	return r.allowed, r.rows, r.err
 }
 
-// fakeRows is an adapter.Rows whose Next reports true `remaining` times.
-type fakeRows struct {
-	remaining int
-	closed    bool
-}
-
-func (r *fakeRows) Next() bool {
-	if r.remaining <= 0 {
-		return false
-	}
-	r.remaining--
-	return true
-}
-func (r *fakeRows) Scan(...any) error { return nil }
-func (r *fakeRows) Close() error      { r.closed = true; return nil }
-func (r *fakeRows) Err() error        { return nil }
-
-func TestBoundedTupleReaderQuerier(t *testing.T) {
+func TestBoundedTupleReaderResolver(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
 	t.Run("returns nil when the delegate returns nil", func(t *testing.T) {
 		ds := mocks.NewMockOpenFGADatastore(ctrl)
-		ds.EXPECT().Querier(openfgav1.ConsistencyPreference_UNSPECIFIED).Return(nil)
+		ds.EXPECT().Resolver(openfgav1.ConsistencyPreference_UNSPECIFIED).Return(nil)
 		b := NewBoundedTupleReader(ds, &Operation{Method: apimethod.Check, Concurrency: 1})
-		require.Nil(t, b.Querier(openfgav1.ConsistencyPreference_UNSPECIFIED))
+		require.Nil(t, b.Resolver(openfgav1.ConsistencyPreference_UNSPECIFIED))
 	})
 
-	t.Run("wraps a non-nil delegate Querier", func(t *testing.T) {
+	t.Run("wraps a non-nil delegate Resolver", func(t *testing.T) {
 		ds := mocks.NewMockOpenFGADatastore(ctrl)
-		inner := &fakeQuerier{}
-		ds.EXPECT().Querier(openfgav1.ConsistencyPreference_UNSPECIFIED).Return(inner)
+		inner := &fakeResolver{}
+		ds.EXPECT().Resolver(openfgav1.ConsistencyPreference_UNSPECIFIED).Return(inner)
 		b := NewBoundedTupleReader(ds, &Operation{Method: apimethod.Check, Concurrency: 1})
 
-		got := b.Querier(openfgav1.ConsistencyPreference_UNSPECIFIED)
-		bq, ok := got.(*boundedQuerier)
+		got := b.Resolver(openfgav1.ConsistencyPreference_UNSPECIFIED)
+		br, ok := got.(*boundedResolver)
 		require.True(t, ok)
-		require.Same(t, inner, bq.Querier)
-		require.Same(t, b, bq.BoundedTupleReader)
+		require.Same(t, inner, br.Resolver)
+		require.Same(t, b, br.BoundedTupleReader)
 	})
 }
 
-func TestBoundedQuerierExecute(t *testing.T) {
+func TestBoundedResolverResolve(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("streaming rows hold the slot until Close", func(t *testing.T) {
-		rows := &fakeRows{remaining: 1}
+	t.Run("releases the slot when resolve returns", func(t *testing.T) {
 		b := NewBoundedTupleReader(memory.New(), &Operation{Method: apimethod.Check, Concurrency: 1})
-		q := &boundedQuerier{b, &fakeQuerier{rows: rows}}
+		inner := &fakeResolver{allowed: true}
+		r := &boundedResolver{b, inner}
 
-		got, err := q.Execute(ctx, &query.Statement{})
+		allowed, _, err := r.Resolve(ctx, "store", ast.Subproblem{}, "anne", "1")
 		require.NoError(t, err)
-		require.Len(t, b.limiter, 1, "slot held after Execute returns")
-
-		br, ok := got.(*boundedRows)
-		require.True(t, ok, "streaming rows are wrapped in boundedRows")
-
-		require.NoError(t, br.Close())
-		require.Empty(t, b.limiter, "slot released on Close")
-		require.True(t, rows.closed, "underlying rows closed")
+		require.True(t, allowed)
+		require.True(t, inner.called)
+		require.Empty(t, b.limiter, "slot released after Resolve returns")
 	})
 
-	t.Run("delegate error releases the slot immediately", func(t *testing.T) {
+	t.Run("delegate error releases the slot", func(t *testing.T) {
 		wantErr := errors.New("boom")
 		b := NewBoundedTupleReader(memory.New(), &Operation{Method: apimethod.Check, Concurrency: 1})
-		q := &boundedQuerier{b, &fakeQuerier{err: wantErr}}
+		r := &boundedResolver{b, &fakeResolver{err: wantErr}}
 
-		got, err := q.Execute(ctx, &query.Statement{})
+		_, _, err := r.Resolve(ctx, "store", ast.Subproblem{}, "anne", "1")
 		require.ErrorIs(t, err, wantErr)
-		require.Nil(t, got)
 		require.Empty(t, b.limiter, "slot released on error")
 	})
 
 	t.Run("cancelled context returns error and holds no slot", func(t *testing.T) {
 		// Concurrency 0 makes the limiter send block, so only ctx.Done() is ready.
 		b := NewBoundedTupleReader(memory.New(), &Operation{Method: apimethod.Check, Concurrency: 0})
-		q := &boundedQuerier{b, &fakeQuerier{rows: &fakeRows{}}}
+		inner := &fakeResolver{}
+		r := &boundedResolver{b, inner}
 		cctx, cancel := context.WithCancel(ctx)
 		cancel()
 
-		got, err := q.Execute(cctx, &query.Statement{})
+		_, _, err := r.Resolve(cctx, "store", ast.Subproblem{}, "anne", "1")
 		require.ErrorIs(t, err, context.Canceled)
-		require.Nil(t, got)
+		require.False(t, inner.called, "delegate not reached when the slot can't be acquired")
 		require.Empty(t, b.limiter)
 	})
 }
 
-func TestBoundedRows(t *testing.T) {
-	t.Run("Close releases once and closes the underlying rows", func(t *testing.T) {
-		var released int
-		inner := &fakeRows{}
-		br := &boundedRows{Rows: inner, release: func() { released++ }}
-
-		require.NoError(t, br.Close())
-		require.True(t, inner.closed)
-		require.Equal(t, 1, released)
-
-		require.NoError(t, br.Close()) // release is idempotent
-		require.Equal(t, 1, released)
-	})
-
-	t.Run("Next releases on exhaustion", func(t *testing.T) {
-		var released int
-		br := &boundedRows{Rows: &fakeRows{remaining: 1}, release: func() { released++ }, counter: &atomic.Uint64{}}
-
-		require.True(t, br.Next()) // first row
-		require.Equal(t, 0, released)
-		require.False(t, br.Next()) // exhausted
-		require.Equal(t, 1, released)
-		require.False(t, br.Next()) // still exhausted, release not repeated
-		require.Equal(t, 1, released)
-	})
-
-	t.Run("drain then Close releases exactly once", func(t *testing.T) {
-		var released int
-		br := &boundedRows{Rows: &fakeRows{}, release: func() { released++ }, counter: &atomic.Uint64{}}
-
-		require.False(t, br.Next()) // exhausted -> release
-		require.NoError(t, br.Close())
-		require.Equal(t, 1, released)
-	})
-}
-
-func TestBoundedQuerierExecuteCountsItems(t *testing.T) {
+func TestBoundedResolverCountsItems(t *testing.T) {
 	b := NewBoundedTupleReader(memory.New(), &Operation{Method: apimethod.Check, Concurrency: 1})
-	q := &boundedQuerier{b, &fakeQuerier{rows: &fakeRows{remaining: 3}}}
+	rows := []adapter.TupleRow{{ObjectID: "1"}, {ObjectID: "2"}, {ObjectID: "3"}}
+	r := &boundedResolver{b, &fakeResolver{rows: rows}}
 
-	rows, err := q.Execute(context.Background(), &query.Statement{})
+	_, _, err := r.Resolve(context.Background(), "store", ast.Subproblem{}, "anne", "1")
 	require.NoError(t, err)
-	for rows.Next() {
-	}
-	require.NoError(t, rows.Close())
 
 	require.Equal(t, uint64(3), b.GetMetadata().DatastoreItemCount)
 }
