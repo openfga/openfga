@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
 	"go.uber.org/zap"
@@ -22,6 +25,7 @@ import (
 
 	"github.com/openfga/openfga/cmd/run"
 	"github.com/openfga/openfga/internal/mocks"
+	"github.com/openfga/openfga/internal/planner"
 	"github.com/openfga/openfga/pkg/logger"
 	"github.com/openfga/openfga/pkg/server/config"
 	"github.com/openfga/openfga/pkg/testutils"
@@ -63,36 +67,71 @@ func runMatrixWithEngine(t *testing.T, engine string) {
 		goleak.VerifyNone(t)
 	})
 
+	optimizations := []string{
+		config.ExperimentalCheckOptimizations,
+		config.ExperimentalInlineExpressions,
+	}
+	weightedGraph := []string{
+		config.ExperimentalWeightedGraphCheck,
+		config.ExperimentalInlineExpressions,
+	}
+	// Force the check planner to choose strategies, rather than rely on sampling, and
+	// record what they selected so we can verify the forced strategies actually ran.
+	forceDefault := func() *planner.HardcodedPlanner { return planner.NewHardcodedPlanner("default") }
+	forceSpecialized := func() *planner.HardcodedPlanner {
+		return planner.NewHardcodedPlanner("weight2", "recursive", "default")
+	}
+
 	cases := []struct {
 		name          string
 		experimentals []string
+		planner       *planner.HardcodedPlanner
+		// wantSelected is the exact set of strategies the planner must select at least once.
+		wantSelected []string
 	}{
-		{
-			name: "with optimizations",
-			experimentals: []string{
-				config.ExperimentalCheckOptimizations,
-				config.ExperimentalInlineExpressions,
-			},
-		},
+		{name: "with optimizations", experimentals: optimizations},
 		{
 			name: "without optimizations",
 			experimentals: []string{
 				config.ExperimentalInlineExpressions,
 			},
 		},
-		{
-			name: "with weighted graph",
-			experimentals: []string{
-				config.ExperimentalWeightedGraphCheck,
-				config.ExperimentalInlineExpressions,
-			},
-		},
+		{name: "with weighted graph", experimentals: weightedGraph},
+		{name: "with optimizations forced default", experimentals: optimizations, planner: forceDefault(), wantSelected: []string{"default"}},
+		{name: "with optimizations forced specialized", experimentals: optimizations, planner: forceSpecialized(), wantSelected: []string{"weight2", "recursive"}},
+		{name: "with weighted graph forced default", experimentals: weightedGraph, planner: forceDefault(), wantSelected: []string{"default"}},
+		{name: "with weighted graph forced specialized", experimentals: weightedGraph, planner: forceSpecialized(), wantSelected: []string{"weight2", "recursive"}},
 	}
 
 	for _, tc := range cases {
-		client := tests.BuildClientInterface(t, engine, tc.experimentals)
+		var p planner.Manager
+		if tc.planner != nil {
+			p = tc.planner
+			// Matrix subtests run in parallel, so they only finish once this test returns.
+			// Cleanups run after all subtests complete (and before the goleak check above).
+			t.Cleanup(func() {
+				if subtestsFiltered() {
+					return
+				}
+				selected := tc.planner.Selected()
+				for _, name := range tc.wantSelected {
+					assert.Positive(t, selected[name], "%s: strategy %q was never selected; selections: %v", tc.name, name, selected)
+				}
+				if len(tc.wantSelected) == 1 {
+					assert.Len(t, selected, 1, "%s: expected only %q to be selected; selections: %v", tc.name, tc.wantSelected[0], selected)
+				}
+			})
+		}
+		client := tests.BuildClientInterfaceWithPlanner(t, engine, tc.experimentals, p)
 		RunMatrixTests(t, engine, tc.name, client)
 	}
+}
+
+// subtestsFiltered reports whether -run narrows into subtests, in which case only part of the
+// matrix ran and strategy-selection assertions would not be meaningful.
+func subtestsFiltered() bool {
+	f := flag.Lookup("test.run")
+	return f != nil && strings.Contains(f.Value.String(), "/")
 }
 
 func TestCheckMemory(t *testing.T) {
