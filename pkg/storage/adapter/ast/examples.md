@@ -1,5 +1,15 @@
-package ast
+# Subproblem rewrite AST examples
 
+These examples show how to construct `Subproblem` values for the common
+resolution shapes the adapter receives. All child references are `int32`
+indices into the owning `Subproblem.Rewrite` slice, which is always rooted at
+index `0`.
+
+## Weight-one: direct subproblem
+
+`(This ∩ owner) \ editor` evaluated directly on `document#viewer`.
+
+```go
 w1 := Subproblem{
 	ObjectType:     "document",
 	ObjectRelation: "viewer",
@@ -17,7 +27,15 @@ w1 := Subproblem{
 		{Kind: RewriteComputed, Relation: "editor"},
 	},
 }
+```
 
+## Weight-two: tuple-to-userset hop
+
+`document#viewer` via `document#parent -> group#member`, where `group#member`
+is `[user] or owner`. The hop node's `Children` point at the target
+expression evaluated on `(SubjectType, SubjectRelation)`.
+
+```go
 w2TTU := Subproblem{
 	ObjectType:     "document",
 	ObjectRelation: "viewer",
@@ -39,7 +57,14 @@ w2TTU := Subproblem{
 		{Kind: RewriteComputed, Relation: "owner"},
 	},
 }
+```
 
+## Weight-two: userset hop
+
+`document#viewer@[group#member]`, where `group#member` is
+`(This ∩ owner) \ editor`.
+
+```go
 w2Userset := Subproblem{
 	ObjectType:     "document",
 	ObjectRelation: "viewer",
@@ -64,4 +89,4 @@ w2Userset := Subproblem{
 		{Kind: RewriteComputed, Relation: "editor"},
 	},
 }
-
+```

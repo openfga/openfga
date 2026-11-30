@@ -1,7 +1,5 @@
 package ast
 
-import "context"
-
 type RewriteKind uint8
 
 const (

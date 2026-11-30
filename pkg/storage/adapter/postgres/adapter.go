@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/openfga/openfga/pkg/storage/adapter"
+	"github.com/openfga/openfga/pkg/storage/adapter/ast"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -29,62 +30,67 @@ func NewAdapter(db DBTX) *Adapter {
 
 func (a *Adapter) Resolve(
 	ctx context.Context,
-	sub Subproblem,
+	storeID string,
+	sub ast.Subproblem,
 	subjectID string,
 	objectIDs ...string,
-) (bool, []TupleRow, error) {
+) (bool, []adapter.TupleRow, error) {
 	if len(objectIDs) == 0 || len(sub.Rewrite) == 0 {
 		return false, nil, nil
 	}
 
 	if sub.HasConditions() {
-		return a.resolveConditionedDirect(ctx, sub, subjectID, objectIDs)
+		return a.resolveConditionedDirect(ctx, storeID, sub, subjectID, objectIDs)
 	}
-	return a.resolveUnconditionalDirect(ctx, sub, subjectID, objectIDs)
+	return a.resolveUnconditionalDirect(ctx, storeID, sub, subjectID, objectIDs)
 }
 
 // resolveUnconditionalDirect builds and executes a single-scan aggregate query:
 //
 //	SELECT EXISTS (
 //	    SELECT 1 FROM tuples t
-//	    WHERE t.object_type = $1
-//	      AND t.object_id = ANY($4)
-//	      AND t.relation = ANY($6)
-//	      AND t.user_type = $2
-//	      AND t.user_id = $3
-//	      AND t.user_relation = $5
+//	    WHERE t.store = $1
+//	      AND t.object_type = $2
+//	      AND t.object_id = ANY($5)
+//	      AND t.relation = ANY($7)
+//	      AND t.user_type = $3
+//	      AND t.user_id = $4
+//	      AND t.user_relation = $6
 //	      AND t.condition_name IS NULL
 //	    GROUP BY t.object_id
 //	    HAVING <compiled AST predicate>
 //	)
 func (a *Adapter) resolveUnconditionalDirect(
 	ctx context.Context,
-	sub Subproblem,
+	storeID string,
+	sub ast.Subproblem,
 	subjectID string,
 	objectIDs []string,
-) (bool, []TupleRow, error) {
+) (bool, []adapter.TupleRow, error) {
 	rels := collectDirectRelations(sub)
-	args := make([]any, 0, 6+len(rels))
+	args := make([]any, 0, 7+len(rels))
 	args = append(
 		args,
-		sub.ObjectType,      // $1
-		sub.SubjectType,     // $2
-		subjectID,           // $3
-		objectIDs,           // $4
-		sub.SubjectRelation, // $5
-		rels,                // $6
+		storeID,             // $1
+		sub.ObjectType,      // $2
+		sub.SubjectType,     // $3
+		subjectID,           // $4
+		objectIDs,           // $5
+		sub.SubjectRelation, // $6
+		rels,                // $7
 	)
 
 	var sb strings.Builder
 	sb.WriteString("SELECT EXISTS (\n")
 	sb.WriteString("  SELECT 1\n")
 	sb.WriteString("  FROM tuples t\n")
-	sb.WriteString("  WHERE t.object_type = $1\n")
-	sb.WriteString("    AND t.object_id = ANY($4)\n")
-	sb.WriteString("    AND t.relation = ANY($6)\n")
-	sb.WriteString("    AND t.user_type = $2\n")
-	sb.WriteString("    AND t.user_id = $3\n")
-	sb.WriteString("    AND t.user_relation = $5\n")
+	sb.WriteString("  WHERE t.store = $1\n")
+	sb.WriteString("    AND t.object_type = $2\n")
+	sb.WriteString("    AND t.object_id = ANY($5)\n")
+	sb.WriteString("    AND t.relation = ANY($7)\n")
+	sb.WriteString("    AND t.user_type = $3\n")
+	sb.WriteString("    AND t.user_id = $4\n")
+	sb.WriteString("    AND t.user_relation = $6\n")
 	sb.WriteString("    AND t.condition_name IS NULL\n")
 	sb.WriteString("  GROUP BY t.object_id\n")
 	sb.WriteString("  HAVING ")
@@ -106,41 +112,44 @@ func (a *Adapter) resolveUnconditionalDirect(
 // relations so conditions and set operations can be evaluated in-process.
 func (a *Adapter) resolveConditionedDirect(
 	ctx context.Context,
-	sub Subproblem,
+	storeID string,
+	sub ast.Subproblem,
 	subjectID string,
 	objectIDs []string,
-) (bool, []TupleRow, error) {
+) (bool, []adapter.TupleRow, error) {
 	rels := collectDirectRelations(sub)
 
 	const query = `
 SELECT t.object_id, t.relation, t.condition_name, t.condition_context
 FROM tuples t
-WHERE t.object_type = $1
-  AND t.object_id = ANY($4)
-  AND t.relation = ANY($6)
-  AND t.user_type = $2
-  AND t.user_id = $3
-  AND t.user_relation = $5`
+WHERE t.store = $1
+  AND t.object_type = $2
+  AND t.object_id = ANY($5)
+  AND t.relation = ANY($7)
+  AND t.user_type = $3
+  AND t.user_id = $4
+  AND t.user_relation = $6`
 
 	rows, err := a.db.Query(
 		ctx,
 		query,
-		sub.ObjectType,      // $1
-		sub.SubjectType,     // $2
-		subjectID,           // $3
-		objectIDs,           // $4
-		sub.SubjectRelation, // $5
-		rels,                // $6
+		storeID,             // $1
+		sub.ObjectType,      // $2
+		sub.SubjectType,     // $3
+		subjectID,           // $4
+		objectIDs,           // $5
+		sub.SubjectRelation, // $6
+		rels,                // $7
 	)
 	if err != nil {
 		return false, nil, err
 	}
 	defer rows.Close()
 
-	var results []TupleRow
+	var results []adapter.TupleRow
 	for rows.Next() {
 		var (
-			row      TupleRow
+			row      adapter.TupleRow
 			condName *string
 		)
 		err := rows.Scan(
@@ -168,7 +177,7 @@ WHERE t.object_type = $1
 func writeHavingExpr(
 	sb *strings.Builder,
 	args *[]any,
-	sub Subproblem,
+	sub ast.Subproblem,
 	idx int32,
 ) error {
 	if idx < 0 || int(idx) >= len(sub.Rewrite) {
@@ -177,27 +186,27 @@ func writeHavingExpr(
 
 	node := &sub.Rewrite[idx]
 	switch node.Kind {
-	case RewriteThis:
+	case ast.RewriteThis:
 		*args = append(*args, sub.ObjectRelation)
 		sb.WriteString("COUNT(*) FILTER (WHERE t.relation = $")
 		sb.WriteString(strconv.Itoa(len(*args)))
 		sb.WriteString(") > 0")
 		return nil
 
-	case RewriteComputed:
+	case ast.RewriteComputed:
 		*args = append(*args, node.Relation)
 		sb.WriteString("COUNT(*) FILTER (WHERE t.relation = $")
 		sb.WriteString(strconv.Itoa(len(*args)))
 		sb.WriteString(") > 0")
 		return nil
 
-	case RewriteUnion:
+	case ast.RewriteUnion:
 		return writeJoinedChildren(sb, args, sub, node.Children, " OR ")
 
-	case RewriteIntersection:
+	case ast.RewriteIntersection:
 		return writeJoinedChildren(sb, args, sub, node.Children, " AND ")
 
-	case RewriteExclusion:
+	case ast.RewriteExclusion:
 		if len(node.Children) < 2 {
 			return fmt.Errorf("exclusion requires at least 2 children")
 		}
@@ -221,7 +230,7 @@ func writeHavingExpr(
 func writeJoinedChildren(
 	sb *strings.Builder,
 	args *[]any,
-	sub Subproblem,
+	sub ast.Subproblem,
 	children []int32,
 	sep string,
 ) error {
@@ -242,7 +251,7 @@ func writeJoinedChildren(
 }
 
 // collectDirectRelations gathers unique relation names referenced in Rewrite.
-func collectDirectRelations(sub Subproblem) []string {
+func collectDirectRelations(sub ast.Subproblem) []string {
 	seen := make(map[string]struct{}, len(sub.Rewrite))
 	rels := make([]string, 0, len(sub.Rewrite))
 
@@ -250,9 +259,9 @@ func collectDirectRelations(sub Subproblem) []string {
 		n := &sub.Rewrite[i]
 		var rel string
 		switch n.Kind {
-		case RewriteThis:
+		case ast.RewriteThis:
 			rel = sub.ObjectRelation
-		case RewriteComputed:
+		case ast.RewriteComputed:
 			rel = n.Relation
 		default:
 			continue
@@ -264,4 +273,3 @@ func collectDirectRelations(sub Subproblem) []string {
 	}
 	return rels
 }
-
