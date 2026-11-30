@@ -9,11 +9,16 @@ import (
 // TupleRow represents a matched tuple returned when a Subproblem contains
 // conditions or ends in a non-terminal rewrite node.
 //
+// ObjectID holds the identifier the engine needs to key the row to its next
+// step: for a weight-one conditioned resolution it is the matched subject id
+// ("*" for a wildcard), since the object is fixed per request; for a
+// weight-two resolution it is the intermediate (tupleset) identifier.
+//
 // For a weight-two resolution the top-level TupleRow is the indirect
-// (tupleset) tuple whose ObjectID holds the intermediate identifier, and
-// Children holds the direct (target) tuples reached through it. The traversal
-// engine applies the Subproblem's set operations over Children in-process; a
-// passing child does not by itself make the Check true.
+// (tupleset) tuple and Children holds the direct (target) tuples reached
+// through it. The traversal engine applies the Subproblem's set operations
+// over Children in-process; a passing child does not by itself make the Check
+// true.
 type TupleRow struct {
 	ObjectID      string
 	Relation      string
