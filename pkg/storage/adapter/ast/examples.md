@@ -5,6 +5,10 @@ resolution shapes the adapter receives. All child references are `int32`
 indices into the owning `Subproblem.Rewrite` slice, which is always rooted at
 index `0`.
 
+The subject of a direct edge lives on the node: `RewriteThis` and
+`RewriteComputed` carry `SubjectType` (and, for a userset target,
+`SubjectRelation`). A public wildcard is encoded as `SubjectType: "<type>:*"`.
+
 ## Weight-one: direct subproblem
 
 `(This ∩ owner) \ editor` evaluated directly on `document#viewer`.
@@ -13,18 +17,37 @@ index `0`.
 w1 := Subproblem{
 	ObjectType:     "document",
 	ObjectRelation: "viewer",
-	SubjectType:    "user",
 	Rewrite: []RewriteNode{
 		// 0 (root): (This ∩ owner) \ editor
 		{Kind: RewriteExclusion, Children: []int32{1, 4}},
 		// 1: This ∩ owner
 		{Kind: RewriteIntersection, Children: []int32{2, 3}},
 		// 2: document#viewer@[user]
-		{Kind: RewriteThis},
-		// 3: document#owner
-		{Kind: RewriteComputed, Relation: "owner"},
-		// 4: document#editor
-		{Kind: RewriteComputed, Relation: "editor"},
+		{Kind: RewriteThis, SubjectType: "user"},
+		// 3: document#owner@[user]
+		{Kind: RewriteComputed, Relation: "owner", SubjectType: "user"},
+		// 4: document#editor@[user]
+		{Kind: RewriteComputed, Relation: "editor", SubjectType: "user"},
+	},
+}
+```
+
+## Weight-one: direct with public wildcard
+
+`document#viewer: [user, user:*]` — a concrete user or anyone. The two
+assignable types are sibling `RewriteThis` nodes under a union.
+
+```go
+w1Wildcard := Subproblem{
+	ObjectType:     "document",
+	ObjectRelation: "viewer",
+	Rewrite: []RewriteNode{
+		// 0 (root): This@[user] OR This@[user:*]
+		{Kind: RewriteUnion, Children: []int32{1, 2}},
+		// 1: document#viewer@[user]
+		{Kind: RewriteThis, SubjectType: "user"},
+		// 2: document#viewer@[user:*]
+		{Kind: RewriteThis, SubjectType: "user:*"},
 	},
 }
 ```
@@ -39,7 +62,6 @@ expression evaluated on `(SubjectType, SubjectRelation)`.
 w2TTU := Subproblem{
 	ObjectType:     "document",
 	ObjectRelation: "viewer",
-	SubjectType:    "user",
 	Rewrite: []RewriteNode{
 		// 0 (root): document#parent -> group#member -> node 1
 		{
@@ -52,9 +74,9 @@ w2TTU := Subproblem{
 		// 1: group#member ([user] or owner)
 		{Kind: RewriteUnion, Children: []int32{2, 3}},
 		// 2: group#member@[user]
-		{Kind: RewriteThis},
-		// 3: group#owner
-		{Kind: RewriteComputed, Relation: "owner"},
+		{Kind: RewriteThis, SubjectType: "user"},
+		// 3: group#owner@[user]
+		{Kind: RewriteComputed, Relation: "owner", SubjectType: "user"},
 	},
 }
 ```
@@ -68,7 +90,6 @@ w2TTU := Subproblem{
 w2Userset := Subproblem{
 	ObjectType:     "document",
 	ObjectRelation: "viewer",
-	SubjectType:    "user",
 	Rewrite: []RewriteNode{
 		// 0 (root): document#viewer@[group#member] -> node 1
 		{
@@ -82,11 +103,11 @@ w2Userset := Subproblem{
 		// 2: This ∩ owner
 		{Kind: RewriteIntersection, Children: []int32{3, 4}},
 		// 3: group#member@[user]
-		{Kind: RewriteThis},
-		// 4: group#owner
-		{Kind: RewriteComputed, Relation: "owner"},
-		// 5: group#editor
-		{Kind: RewriteComputed, Relation: "editor"},
+		{Kind: RewriteThis, SubjectType: "user"},
+		// 4: group#owner@[user]
+		{Kind: RewriteComputed, Relation: "owner", SubjectType: "user"},
+		// 5: group#editor@[user]
+		{Kind: RewriteComputed, Relation: "editor", SubjectType: "user"},
 	},
 }
 ```

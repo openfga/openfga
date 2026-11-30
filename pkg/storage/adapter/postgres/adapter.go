@@ -45,21 +45,24 @@ func (a *Adapter) Resolve(
 	return a.resolveUnconditionalDirect(ctx, storeID, sub, subjectID, objectIDs)
 }
 
-// resolveUnconditionalDirect builds and executes a single-scan aggregate query:
-//
-//	SELECT EXISTS (
-//	    SELECT 1 FROM tuples t
-//	    WHERE t.store = $1
-//	      AND t.object_type = $2
-//	      AND t.object_id = ANY($5)
-//	      AND t.relation = ANY($7)
-//	      AND t.user_type = $3
-//	      AND t.user_id = $4
-//	      AND t.user_relation = $6
-//	      AND t.condition_name IS NULL
-//	    GROUP BY t.object_id
-//	    HAVING <compiled AST predicate>
-//	)
+// unconditionalPrefix is the static head of the single-scan aggregate query.
+// Only the HAVING predicate, compiled from the rewrite AST, is dynamic.
+const unconditionalPrefix = `SELECT EXISTS (
+  SELECT 1
+  FROM tuple t
+  WHERE t.store = $1
+    AND t.object_type = $2
+    AND t.object_id = ANY($3)
+    AND t.relation = ANY($4)
+    AND t._user = ANY($5)
+    AND (t.condition_name IS NULL OR t.condition_name = '')
+  GROUP BY t.object_id
+  HAVING `
+
+// resolveUnconditionalDirect builds and executes the aggregate EXISTS query.
+// Each This/Computed leaf becomes a COUNT(*) FILTER on its (relation, _user)
+// pair, which scopes a wildcard _user to only the edge that allows it; the set
+// operators combine those per-leaf booleans in the HAVING clause.
 func (a *Adapter) resolveUnconditionalDirect(
 	ctx context.Context,
 	storeID string,
@@ -67,49 +70,41 @@ func (a *Adapter) resolveUnconditionalDirect(
 	subjectID string,
 	objectIDs []string,
 ) (bool, []adapter.TupleRow, error) {
-	rels := collectDirectRelations(sub)
-	args := make([]any, 0, 7+len(rels))
+	rels, users := collectDirectFilters(sub, subjectID)
+	args := make([]any, 0, 5+2*len(sub.Rewrite))
 	args = append(
 		args,
-		storeID,             // $1
-		sub.ObjectType,      // $2
-		sub.SubjectType,     // $3
-		subjectID,           // $4
-		objectIDs,           // $5
-		sub.SubjectRelation, // $6
-		rels,                // $7
+		storeID,        // $1
+		sub.ObjectType, // $2
+		objectIDs,      // $3
+		rels,           // $4
+		users,          // $5
 	)
 
 	var sb strings.Builder
-	sb.WriteString("SELECT EXISTS (\n")
-	sb.WriteString("  SELECT 1\n")
-	sb.WriteString("  FROM tuples t\n")
-	sb.WriteString("  WHERE t.store = $1\n")
-	sb.WriteString("    AND t.object_type = $2\n")
-	sb.WriteString("    AND t.object_id = ANY($5)\n")
-	sb.WriteString("    AND t.relation = ANY($7)\n")
-	sb.WriteString("    AND t.user_type = $3\n")
-	sb.WriteString("    AND t.user_id = $4\n")
-	sb.WriteString("    AND t.user_relation = $6\n")
-	sb.WriteString("    AND t.condition_name IS NULL\n")
-	sb.WriteString("  GROUP BY t.object_id\n")
-	sb.WriteString("  HAVING ")
-
-	if err := writeHavingExpr(&sb, &args, sub, 0); err != nil {
+	sb.WriteString(unconditionalPrefix)
+	if err := writeHavingExpr(&sb, &args, sub, subjectID, 0); err != nil {
 		return false, nil, err
 	}
 	sb.WriteString("\n)")
 
 	var matched bool
-	err := a.db.QueryRow(ctx, sb.String(), args...).Scan(&matched)
-	if err != nil {
+	if err := a.db.QueryRow(ctx, sb.String(), args...).Scan(&matched); err != nil {
 		return false, nil, err
 	}
 	return matched, nil, nil
 }
 
-// resolveConditionedDirect fetches all matching tuples for the candidate
-// relations so conditions and set operations can be evaluated in-process.
+// conditionedQuery fetches all matching tuples for the candidate relations and
+// subjects so conditions and set operations can be evaluated in-process.
+const conditionedQuery = `SELECT t.object_id, t.relation, COALESCE(t.condition_name, ''), t.condition_context
+FROM tuple t
+WHERE t.store = $1
+  AND t.object_type = $2
+  AND t.object_id = ANY($3)
+  AND t.relation = ANY($4)
+  AND t._user = ANY($5)`
+
 func (a *Adapter) resolveConditionedDirect(
 	ctx context.Context,
 	storeID string,
@@ -117,29 +112,16 @@ func (a *Adapter) resolveConditionedDirect(
 	subjectID string,
 	objectIDs []string,
 ) (bool, []adapter.TupleRow, error) {
-	rels := collectDirectRelations(sub)
-
-	const query = `
-SELECT t.object_id, t.relation, t.condition_name, t.condition_context
-FROM tuples t
-WHERE t.store = $1
-  AND t.object_type = $2
-  AND t.object_id = ANY($5)
-  AND t.relation = ANY($7)
-  AND t.user_type = $3
-  AND t.user_id = $4
-  AND t.user_relation = $6`
+	rels, users := collectDirectFilters(sub, subjectID)
 
 	rows, err := a.db.Query(
 		ctx,
-		query,
-		storeID,             // $1
-		sub.ObjectType,      // $2
-		sub.SubjectType,     // $3
-		subjectID,           // $4
-		objectIDs,           // $5
-		sub.SubjectRelation, // $6
-		rels,                // $7
+		conditionedQuery,
+		storeID,        // $1
+		sub.ObjectType, // $2
+		objectIDs,      // $3
+		rels,           // $4
+		users,          // $5
 	)
 	if err != nil {
 		return false, nil, err
@@ -148,21 +130,14 @@ WHERE t.store = $1
 
 	var results []adapter.TupleRow
 	for rows.Next() {
-		var (
-			row      adapter.TupleRow
-			condName *string
-		)
-		err := rows.Scan(
+		var row adapter.TupleRow
+		if err := rows.Scan(
 			&row.ObjectID,
 			&row.Relation,
-			&condName,
+			&row.ConditionName,
 			&row.ConditionCtx,
-		)
-		if err != nil {
+		); err != nil {
 			return false, nil, err
-		}
-		if condName != nil {
-			row.ConditionName = *condName
 		}
 		results = append(results, row)
 	}
@@ -173,11 +148,64 @@ WHERE t.store = $1
 	return len(results) > 0, results, nil
 }
 
+// directRelation returns the tuple relation a This or Computed node matches on,
+// and whether node is such a direct leaf.
+func directRelation(sub ast.Subproblem, node *ast.RewriteNode) (string, bool) {
+	switch node.Kind {
+	case ast.RewriteThis:
+		return sub.ObjectRelation, true
+	case ast.RewriteComputed:
+		return node.Relation, true
+	default:
+		return "", false
+	}
+}
+
+// subjectValue composes the _user value a direct leaf matches. A wildcard edge
+// (SubjectType ending in ":*") matches the literal "<type>:*"; otherwise the
+// value is "<type>:<id>" with an optional "#<relation>" userset suffix.
+func subjectValue(node *ast.RewriteNode, subjectID string) string {
+	if strings.HasSuffix(node.SubjectType, ":*") {
+		return node.SubjectType
+	}
+	u := node.SubjectType + ":" + subjectID
+	if node.SubjectRelation != "" {
+		u += "#" + node.SubjectRelation
+	}
+	return u
+}
+
+// collectDirectFilters gathers the distinct relation and _user values across
+// every direct leaf, for the WHERE clause's ANY() pre-filters.
+func collectDirectFilters(sub ast.Subproblem, subjectID string) (rels, users []string) {
+	seenRel := make(map[string]struct{}, len(sub.Rewrite))
+	seenUser := make(map[string]struct{}, len(sub.Rewrite))
+
+	for i := range sub.Rewrite {
+		n := &sub.Rewrite[i]
+		rel, ok := directRelation(sub, n)
+		if !ok {
+			continue
+		}
+		if _, dup := seenRel[rel]; !dup {
+			seenRel[rel] = struct{}{}
+			rels = append(rels, rel)
+		}
+		u := subjectValue(n, subjectID)
+		if _, dup := seenUser[u]; !dup {
+			seenUser[u] = struct{}{}
+			users = append(users, u)
+		}
+	}
+	return rels, users
+}
+
 // writeHavingExpr compiles sub.Rewrite[idx] into a boolean SQL HAVING clause.
 func writeHavingExpr(
 	sb *strings.Builder,
 	args *[]any,
 	sub ast.Subproblem,
+	subjectID string,
 	idx int32,
 ) error {
 	if idx < 0 || int(idx) >= len(sub.Rewrite) {
@@ -186,40 +214,38 @@ func writeHavingExpr(
 
 	node := &sub.Rewrite[idx]
 	switch node.Kind {
-	case ast.RewriteThis:
-		*args = append(*args, sub.ObjectRelation)
+	case ast.RewriteThis, ast.RewriteComputed:
+		rel, _ := directRelation(sub, node)
+		*args = append(*args, rel)
+		relPos := strconv.Itoa(len(*args))
+		*args = append(*args, subjectValue(node, subjectID))
+		usrPos := strconv.Itoa(len(*args))
 		sb.WriteString("COUNT(*) FILTER (WHERE t.relation = $")
-		sb.WriteString(strconv.Itoa(len(*args)))
-		sb.WriteString(") > 0")
-		return nil
-
-	case ast.RewriteComputed:
-		*args = append(*args, node.Relation)
-		sb.WriteString("COUNT(*) FILTER (WHERE t.relation = $")
-		sb.WriteString(strconv.Itoa(len(*args)))
+		sb.WriteString(relPos)
+		sb.WriteString(" AND t._user = $")
+		sb.WriteString(usrPos)
 		sb.WriteString(") > 0")
 		return nil
 
 	case ast.RewriteUnion:
-		return writeJoinedChildren(sb, args, sub, node.Children, " OR ")
+		return writeJoinedChildren(sb, args, sub, subjectID, node.Children, " OR ")
 
 	case ast.RewriteIntersection:
-		return writeJoinedChildren(sb, args, sub, node.Children, " AND ")
+		return writeJoinedChildren(sb, args, sub, subjectID, node.Children, " AND ")
 
 	case ast.RewriteExclusion:
-		if len(node.Children) < 2 {
-			return fmt.Errorf("exclusion requires at least 2 children")
+		if len(node.Children) != 2 {
+			return fmt.Errorf("exclusion requires exactly 2 children, got %d", len(node.Children))
 		}
 		sb.WriteByte('(')
-		if err := writeHavingExpr(sb, args, sub, node.Children[0]); err != nil {
+		if err := writeHavingExpr(sb, args, sub, subjectID, node.Children[0]); err != nil {
 			return err
 		}
-		sb.WriteString(" AND NOT (")
-		err := writeJoinedChildren(sb, args, sub, node.Children[1:], " OR ")
-		if err != nil {
+		sb.WriteString(" AND NOT ")
+		if err := writeHavingExpr(sb, args, sub, subjectID, node.Children[1]); err != nil {
 			return err
 		}
-		sb.WriteString("))")
+		sb.WriteByte(')')
 		return nil
 
 	default:
@@ -231,6 +257,7 @@ func writeJoinedChildren(
 	sb *strings.Builder,
 	args *[]any,
 	sub ast.Subproblem,
+	subjectID string,
 	children []int32,
 	sep string,
 ) error {
@@ -242,34 +269,10 @@ func writeJoinedChildren(
 		if i > 0 {
 			sb.WriteString(sep)
 		}
-		if err := writeHavingExpr(sb, args, sub, childIdx); err != nil {
+		if err := writeHavingExpr(sb, args, sub, subjectID, childIdx); err != nil {
 			return err
 		}
 	}
 	sb.WriteByte(')')
 	return nil
-}
-
-// collectDirectRelations gathers unique relation names referenced in Rewrite.
-func collectDirectRelations(sub ast.Subproblem) []string {
-	seen := make(map[string]struct{}, len(sub.Rewrite))
-	rels := make([]string, 0, len(sub.Rewrite))
-
-	for i := range sub.Rewrite {
-		n := &sub.Rewrite[i]
-		var rel string
-		switch n.Kind {
-		case ast.RewriteThis:
-			rel = sub.ObjectRelation
-		case ast.RewriteComputed:
-			rel = n.Relation
-		default:
-			continue
-		}
-		if _, ok := seen[rel]; !ok {
-			seen[rel] = struct{}{}
-			rels = append(rels, rel)
-		}
-	}
-	return rels
 }
