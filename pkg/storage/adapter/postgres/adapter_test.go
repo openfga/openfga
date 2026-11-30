@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -62,6 +63,30 @@ func TestCollectDirectLeaves(t *testing.T) {
 		{relation: "owner", user: "user:anne", condition: ""},
 	}
 	require.Equal(t, want, got)
+}
+
+func TestWriteHavingExpr_ConstTrueExclusionBase(t *testing.T) {
+	// (true but not editor): the base was decided true upstream, so it compiles to a const-true
+	// leaf and the exclusion stays `TRUE AND NOT <editor>`.
+	sub := ast.Subproblem{
+		ObjectType:     "document",
+		ObjectRelation: "viewer",
+		Rewrite: []ast.RewriteNode{
+			{Kind: ast.RewriteExclusion, Children: []int32{1, 2}},
+			{Kind: ast.RewriteConstTrue},
+			{Kind: ast.RewriteComputed, Relation: "editor", SubjectType: "user"},
+		},
+	}
+
+	var sb strings.Builder
+	var args []any
+	require.NoError(t, writeHavingExpr(&sb, &args, sub, "anne", 0))
+
+	require.Equal(t,
+		"(TRUE AND NOT COUNT(*) FILTER (WHERE t.relation = $1 AND t._user = $2) > 0)",
+		sb.String(),
+	)
+	require.Equal(t, []any{"editor", "user:anne"}, args)
 }
 
 func TestBuildConditionedQuery(t *testing.T) {

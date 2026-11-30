@@ -105,12 +105,9 @@ func (a *Adapter) resolveUnconditionalDirect(
 	return matched, nil, nil
 }
 
-// conditionedPrefix is the static head of the row-gathering query. Each direct
-// leaf contributes an OR'd `(relation, _user, condition)` clause, so a row is
-// returned only for a leaf that actually admits its relation, subject, and
-// condition name — pairing them prevents a tuple admitted by one leaf from
-// satisfying another (e.g. a stale wildcard, or a condition meant for a
-// different relation).
+// conditionedPrefix is the static head of the row-gathering query. Each direct leaf contributes an
+// OR'd `(relation, _user, condition)` clause, so a tuple admitted by one leaf can't satisfy another
+// (e.g. a stale wildcard, or a condition meant for a different relation).
 const conditionedPrefix = `SELECT t._user, t.relation, COALESCE(t.condition_name, ''), t.condition_context
 FROM tuple t
 WHERE t.store = $1
@@ -299,6 +296,10 @@ func writeHavingExpr(
 
 	node := &sub.Rewrite[idx]
 	switch node.Kind {
+	case ast.RewriteConstTrue:
+		sb.WriteString("TRUE")
+		return nil
+
 	case ast.RewriteThis, ast.RewriteComputed:
 		rel, _ := directRelation(sub, node)
 		*args = append(*args, rel)

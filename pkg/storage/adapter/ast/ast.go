@@ -10,6 +10,11 @@ const (
 	RewriteExclusion
 	RewriteUserset
 	RewriteTupleToUserset
+
+	// RewriteConstTrue is an always-true leaf, used only as a RewriteExclusion
+	// base that was decided unconditionally true upstream so the exclusion still
+	// reduces to "true AND NOT <subtract>".
+	RewriteConstTrue
 )
 
 // RewriteNode is a flat C-style tagged union representing a node in a

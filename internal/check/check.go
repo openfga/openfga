@@ -1022,7 +1022,7 @@ func (r *Resolver) ResolveLogicalEdge(ctx context.Context, req *Request, logical
 		return nil, ErrInvalidLogicalEdge
 	}
 
-	if r.datastore.Querier(req.Consistency) == nil || !r.sqlOptimizationsEnabled {
+	if r.datastore.Resolver(req.Consistency) == nil || !r.sqlOptimizationsEnabled {
 		switch logicalEdge.Node.GetNodeType() {
 		case graph.SpecificTypeAndRelation, graph.LogicalDirectGrouping, graph.LogicalTTUGrouping:
 			return r.groupStrategies[DefaultPlan.Name].Union(ctx, req, logicalEdge)
