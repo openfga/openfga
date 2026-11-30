@@ -38,15 +38,15 @@ func NewSQL(model *modelgraph.AuthorizationModelGraph, datastore storage.Relatio
 	}
 }
 
-func (s *SQLStrategy) Union(ctx context.Context, req *Request, edge *GroupEdge) (*Response, error) {
+func (s *SQLStrategy) Union(ctx context.Context, req *Request, edge *LogicalEdge) (*Response, error) {
 	return s.weight1(ctx, req, s.datastore.Querier(req.GetConsistency()), edge.Edges, graph.UnionOperator)
 }
 
-func (s *SQLStrategy) Intersection(ctx context.Context, req *Request, edge *GroupEdge) (*Response, error) {
+func (s *SQLStrategy) Intersection(ctx context.Context, req *Request, edge *LogicalEdge) (*Response, error) {
 	return s.weight1(ctx, req, s.datastore.Querier(req.GetConsistency()), edge.Edges, graph.IntersectionOperator)
 }
 
-func (s *SQLStrategy) Exclusion(ctx context.Context, req *Request, edge *GroupEdge) (*Response, error) {
+func (s *SQLStrategy) Exclusion(ctx context.Context, req *Request, edge *LogicalEdge) (*Response, error) {
 	return s.weight1(ctx, req, s.datastore.Querier(req.GetConsistency()), edge.Edges, graph.ExclusionOperator)
 }
 

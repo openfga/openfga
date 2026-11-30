@@ -1112,7 +1112,7 @@ func TestResolveLogicalEdge_SQLOptimizationsFlag(t *testing.T) {
 		edges, err := mg.FlattenNode(node, req.GetUserType(), req.IsTypedWildcard(), "")
 		require.NoError(t, err)
 
-		res, err := resolver.ResolveLogicalEdge(context.Background(), req, &GroupEdge{Node: node, Edges: edges}, nil)
+		res, err := resolver.ResolveLogicalEdge(context.Background(), req, &LogicalEdge{Node: node, Edges: edges}, nil)
 		require.NoError(t, err)
 		require.True(t, res.GetAllowed())
 	})
@@ -1164,7 +1164,7 @@ func TestResolveLogicalEdge_SQLOptimizationsFlag(t *testing.T) {
 		edges, err := mg.FlattenNode(node, req.GetUserType(), req.IsTypedWildcard(), "")
 		require.NoError(t, err)
 
-		res, err := resolver.ResolveLogicalEdge(context.Background(), req, &GroupEdge{Node: node, Edges: edges}, nil)
+		res, err := resolver.ResolveLogicalEdge(context.Background(), req, &LogicalEdge{Node: node, Edges: edges}, nil)
 		require.NoError(t, err)
 		require.True(t, res.GetAllowed())
 	})

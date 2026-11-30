@@ -70,36 +70,6 @@ func (e *LogicalEdge) Explode() []LogicalEdge {
 	return logicalEdges
 }
 
-type LogicalEdge interface {
-	CacheKey(req *Request) keys.Key
-}
-
-// GroupEdge bundles weight-1 Edges that share a parent Node.
-type GroupEdge struct {
-	Node  *graph.WeightedAuthorizationModelNode
-	Edges []*graph.WeightedAuthorizationModelEdge
-}
-
-func (e *GroupEdge) CacheKey(req *Request) keys.Key {
-	return NodeCacheKey(req, e.Node)
-}
-
-// Explode returns each edge in e as a SingleEdge.
-func (e *GroupEdge) Explode() []LogicalEdge {
-	logicalEdges := make([]LogicalEdge, 0, len(e.Edges))
-
-	for _, edge := range e.Edges {
-		logicalEdges = append(logicalEdges, (*SingleEdge)(edge))
-	}
-	return logicalEdges
-}
-
-type SingleEdge graph.WeightedAuthorizationModelEdge
-
-func (s *SingleEdge) CacheKey(req *Request) keys.Key {
-	return EdgeCacheKey(req, (*graph.WeightedAuthorizationModelEdge)(s))
-}
-
 type Config struct {
 	Model                     *modelgraph.AuthorizationModelGraph
 	Datastore                 storage.RelationshipTupleReader
