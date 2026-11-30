@@ -8,6 +8,7 @@ import (
 
 	"github.com/openfga/openfga/pkg/storage/adapter"
 	"github.com/openfga/openfga/pkg/storage/adapter/ast"
+	"github.com/openfga/openfga/pkg/tuple"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -102,16 +103,23 @@ func (a *Adapter) resolveUnconditionalDirect(
 	return matched, nil, nil
 }
 
-// conditionedQuery fetches all matching tuples for the candidate relations and
-// subjects so conditions and set operations can be evaluated in-process.
-const conditionedQuery = `SELECT t.object_id, t.relation, COALESCE(t.condition_name, ''), t.condition_context
+// conditionedPrefix is the static head of the row-gathering query. Each direct
+// leaf contributes an OR'd `(relation, _user, condition)` clause, so a row is
+// returned only for a leaf that actually admits its relation, subject, and
+// condition name — pairing them prevents a tuple admitted by one leaf from
+// satisfying another (e.g. a stale wildcard, or a condition meant for a
+// different relation).
+const conditionedPrefix = `SELECT t._user, t.relation, COALESCE(t.condition_name, ''), t.condition_context
 FROM tuple t
 WHERE t.store = $1
   AND t.object_type = $2
   AND t.object_id = ANY($3)
-  AND t.relation = ANY($4)
-  AND t._user = ANY($5)`
+  AND (`
 
+// resolveConditionedDirect gathers the candidate tuples so the engine can
+// evaluate CEL and apply the set operations in-process. TupleRow.ObjectID
+// carries the matched subject id ("*" for a wildcard), the discriminator the
+// engine needs to bind a row back to its leaf.
 func (a *Adapter) resolveConditionedDirect(
 	ctx context.Context,
 	storeID string,
@@ -119,17 +127,12 @@ func (a *Adapter) resolveConditionedDirect(
 	subjectID string,
 	objectIDs []string,
 ) (bool, []adapter.TupleRow, error) {
-	rels, users := collectDirectFilters(sub, subjectID)
+	query, args := buildConditionedQuery(storeID, sub, subjectID, objectIDs)
+	if query == "" {
+		return false, nil, nil
+	}
 
-	rows, err := a.db.Query(
-		ctx,
-		conditionedQuery,
-		storeID,        // $1
-		sub.ObjectType, // $2
-		objectIDs,      // $3
-		rels,           // $4
-		users,          // $5
-	)
+	rows, err := a.db.Query(ctx, query, args...)
 	if err != nil {
 		return false, nil, err
 	}
@@ -137,15 +140,21 @@ func (a *Adapter) resolveConditionedDirect(
 
 	var results []adapter.TupleRow
 	for rows.Next() {
-		var row adapter.TupleRow
+		var (
+			row     adapter.TupleRow
+			userStr string
+		)
 		if err := rows.Scan(
-			&row.ObjectID,
+			&userStr,
 			&row.Relation,
 			&row.ConditionName,
 			&row.ConditionCtx,
 		); err != nil {
 			return false, nil, err
 		}
+		// ObjectID carries the subject id ("*" for a wildcard); the object is
+		// fixed per request, so the subject is the useful discriminator.
+		_, row.ObjectID, _ = tuple.ToUserParts(userStr)
 		results = append(results, row)
 	}
 	if err := rows.Err(); err != nil {
@@ -180,6 +189,73 @@ func subjectValue(node *ast.RewriteNode, subjectID string) string {
 		u += "#" + node.SubjectRelation
 	}
 	return u
+}
+
+// directLeaf is the (relation, _user, condition) triple a This/Computed node
+// reads. The conditioned path pairs all three in the WHERE.
+type directLeaf struct {
+	relation  string
+	user      string
+	condition string
+}
+
+// buildConditionedQuery renders the row-gathering query and its positional
+// args. It returns ("", nil) when the Subproblem has no direct leaves.
+func buildConditionedQuery(storeID string, sub ast.Subproblem, subjectID string, objectIDs []string) (string, []any) {
+	leaves := collectDirectLeaves(sub, subjectID)
+	if len(leaves) == 0 {
+		return "", nil
+	}
+
+	args := make([]any, 0, 3+3*len(leaves))
+	args = append(args, storeID, sub.ObjectType, objectIDs) // $1, $2, $3
+
+	var sb strings.Builder
+	sb.WriteString(conditionedPrefix)
+	for i, l := range leaves {
+		if i > 0 {
+			sb.WriteString(" OR ")
+		}
+		args = append(args, l.relation)
+		relPos := strconv.Itoa(len(args))
+		args = append(args, l.user)
+		usrPos := strconv.Itoa(len(args))
+		sb.WriteString("(t.relation = $")
+		sb.WriteString(relPos)
+		sb.WriteString(" AND t._user = $")
+		sb.WriteString(usrPos)
+		if l.condition == "" {
+			sb.WriteString(" AND (t.condition_name IS NULL OR t.condition_name = ''))")
+			continue
+		}
+		args = append(args, l.condition)
+		sb.WriteString(" AND t.condition_name = $")
+		sb.WriteString(strconv.Itoa(len(args)))
+		sb.WriteByte(')')
+	}
+	sb.WriteByte(')')
+	return sb.String(), args
+}
+
+// collectDirectLeaves gathers the distinct direct leaves for the conditioned
+// path's per-leaf WHERE clauses.
+func collectDirectLeaves(sub ast.Subproblem, subjectID string) []directLeaf {
+	seen := make(map[directLeaf]struct{}, len(sub.Rewrite))
+	leaves := make([]directLeaf, 0, len(sub.Rewrite))
+	for i := range sub.Rewrite {
+		n := &sub.Rewrite[i]
+		rel, ok := directRelation(sub, n)
+		if !ok {
+			continue
+		}
+		l := directLeaf{relation: rel, user: subjectValue(n, subjectID), condition: n.Condition}
+		if _, dup := seen[l]; dup {
+			continue
+		}
+		seen[l] = struct{}{}
+		leaves = append(leaves, l)
+	}
+	return leaves
 }
 
 // collectDirectFilters gathers the distinct relation and _user values across
