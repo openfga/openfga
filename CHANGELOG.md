@@ -9,6 +9,7 @@ Try to keep listed changes to a concise bulleted list of simple explanations of 
 ## [Unreleased]
 ### Added
 - Added additional coverage to the check matrix tests, specifically `and` relations combined with `but not` where the leaf is a TTU, userset, or wildcard. [#3446](https://github.com/openfga/openfga/pull/3446)
+- Added a `SingleflightTupleReader` which runs concurrent identical `adapter.Solver.Solve` calls within a request once and shares their result between callers. Only used in Check when both experimentals `weighted_graph_check` & `check_sql_optimizations` enabled. [#3464](https://github.com/openfga/openfga/issues/3464)
 
 ### Changed
 - Unless `--context-propagation-to-datastore` is enabled, `Solver.Solve` now ignores request cancellation (but still honors the request deadline), so a cancelled request doesn't abort an in-flight query and churn database connections. [#TBD](https://github.com/openfga/openfga/pull/TBD)
