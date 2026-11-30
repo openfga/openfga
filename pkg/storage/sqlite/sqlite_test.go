@@ -1001,3 +1001,45 @@ func TestReadUsersetTuplesFilterWithConditions(t *testing.T) {
 	_, err = iter.Next(ctx)
 	require.Error(t, err)
 }
+
+func TestPrepareDSN(t *testing.T) {
+	t.Run("file_defaults_to_wal", func(t *testing.T) {
+		dsn, err := PrepareDSN("file:/tmp/openfga.db")
+		require.NoError(t, err)
+		require.False(t, IsInMemory(dsn))
+		require.Contains(t, dsn, "journal_mode")
+		require.Contains(t, dsn, "busy_timeout")
+		require.Contains(t, dsn, "_txlock=immediate")
+	})
+
+	t.Run("bare_memory_gets_shared_named_db_without_wal", func(t *testing.T) {
+		dsn, err := PrepareDSN(":memory:")
+		require.NoError(t, err)
+		require.True(t, IsInMemory(dsn))
+		require.Contains(t, dsn, "mode=memory")
+		require.Contains(t, dsn, "cache=shared")
+		require.Contains(t, dsn, "openfga_mem_") // bare :memory: gets a unique shared name
+		require.NotContains(t, dsn, "journal_mode")
+	})
+
+	t.Run("explicit_memory_uri_preserved", func(t *testing.T) {
+		dsn, err := PrepareDSN("file:custom?mode=memory&cache=shared")
+		require.NoError(t, err)
+		require.True(t, IsInMemory(dsn))
+		require.Contains(t, dsn, "file:custom")
+		require.NotContains(t, dsn, "openfga_mem_")
+		require.NotContains(t, dsn, "journal_mode")
+	})
+}
+
+// TestSQLiteInMemoryDatastore runs the full storage suite (which includes concurrent operations)
+// against a shared-cache in-memory database, confirming it behaves like the file-backed datastore
+// and does not deadlock under the pool.
+func TestSQLiteInMemoryDatastore(t *testing.T) {
+	testDatastore := storagefixtures.NewSqliteTestContainer().RunSqliteInMemoryTestDatabase(t)
+
+	ds, err := New(testDatastore.GetConnectionURI(true), sqlcommon.NewConfig())
+	require.NoError(t, err)
+	defer ds.Close()
+	test.RunAllTests(t, ds)
+}
