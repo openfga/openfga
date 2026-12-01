@@ -40,7 +40,7 @@ func (a *Adapter) Resolve(
 	if len(objectIDs) == 0 || len(sub.Rewrite) == 0 {
 		return false, nil, nil
 	}
-	if sub.HasConditions() {
+	if sub.HasConditions {
 		return a.resolveConditionedDirect(ctx, storeID, sub, subjectID, objectIDs)
 	}
 	return a.resolveUnconditionalDirect(ctx, storeID, sub, subjectID, objectIDs)

@@ -42,7 +42,7 @@ func (a *Adapter) Resolve(
 		return false, nil, nil
 	}
 
-	if sub.HasConditions() {
+	if sub.HasConditions {
 		return a.resolveConditionedDirect(ctx, storeID, sub, subjectID, objectIDs)
 	}
 	return a.resolveUnconditionalDirect(ctx, storeID, sub, subjectID, objectIDs)
@@ -62,17 +62,9 @@ const unconditionalPrefix = `SELECT EXISTS (
   GROUP BY t.object_id
   HAVING `
 
-// resolveUnconditionalDirect builds and executes the aggregate EXISTS query.
-// Each This/Computed leaf becomes a COUNT(*) FILTER on its (relation, _user)
-// pair, which scopes a wildcard _user to only the edge that allows it; the set
-// operators combine those per-leaf booleans in the HAVING clause.
-//
-// The WHERE's `_user = ANY(...)` is only a permissive pre-filter (the union of
-// all leaf subjects) and does NOT enforce legality on its own — the per-leaf
-// FILTER does. This matters because model changes do not retro-invalidate
-// tuples: e.g. narrowing `editor: [user:*]` to `editor: [user]` leaves a stale
-// `#editor@user:*` row that the broad pre-filter still returns, but the editor
-// leaf's `_user = <type>:<id>` FILTER correctly refuses to count it.
+// resolveUnconditionalDirect runs the aggregate EXISTS query: each This/Computed leaf becomes a
+// COUNT(*) FILTER on its (relation, _user) pair and HAVING combines them. The per-leaf FILTER (not
+// the permissive WHERE pre-filter) enforces legality, so a stale wildcard tuple is not miscounted.
 func (a *Adapter) resolveUnconditionalDirect(
 	ctx context.Context,
 	storeID string,
@@ -115,10 +107,9 @@ WHERE t.store = $1
   AND t.object_id = ANY($3)
   AND (`
 
-// resolveConditionedDirect gathers the candidate tuples so the engine can
-// evaluate CEL and apply the set operations in-process. TupleRow.ObjectID
-// carries the matched subject id ("*" for a wildcard), the discriminator the
-// engine needs to bind a row back to its leaf.
+// resolveConditionedDirect gathers candidate tuples so the engine can evaluate CEL and apply the
+// set operations in-process. TupleRow.ObjectID carries the matched subject id ("*" for a wildcard),
+// the discriminator the engine needs to bind a row back to its leaf.
 func (a *Adapter) resolveConditionedDirect(
 	ctx context.Context,
 	storeID string,

@@ -76,11 +76,9 @@ func IsInMemory(uri string) bool {
 	return q.Get("mode") == "memory"
 }
 
-// PrepareDSN prepares a raw DSN for use with SQLite, applying defaults for busy timeout and
-// transaction locking. File-backed databases also default to WAL journaling; in-memory databases
-// instead use shared cache (so all pooled connections see the same database) and no WAL, since WAL
-// requires a file. A bare ":memory:" is given a unique shared name so separate datastores do not
-// collide on one anonymous database.
+// PrepareDSN applies SQLite defaults (busy timeout, transaction locking). File-backed databases add
+// WAL journaling; in-memory databases instead use shared cache so pooled connections see one
+// database, skip WAL (it needs a file), and a bare ":memory:" gets a unique shared name.
 func PrepareDSN(uri string) (string, error) {
 	base, rawQuery, _ := strings.Cut(uri, "?")
 	query, err := url.ParseQuery(rawQuery)

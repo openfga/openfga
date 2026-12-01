@@ -3,6 +3,8 @@ package check
 import (
 	"context"
 	"slices"
+	"strconv"
+	"strings"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -143,6 +145,11 @@ func (s *SQLStrategy) weight1(ctx context.Context, req *Request, resolver adapte
 		ObjectType:     w.objectType,
 		ObjectRelation: req.GetTupleKey().GetRelation(),
 		Rewrite:        flatten(res.node),
+		// This strategy only resolves weight-1 groups; HasConditions tracks whether any surviving
+		// leaf admitted a named condition (set during the first pass), selecting the adapter's
+		// conditioned row-gathering path.
+		Weight:        1,
+		HasConditions: w.conditioned,
 	}
 	allowed, rows, err := resolver.Resolve(ctx, req.GetStoreID(), sub, w.subjID, w.objectID)
 	if err != nil {
@@ -222,30 +229,70 @@ func (w *walker) leafNode(l leaf) *rwNode {
 	return &rwNode{kind: ast.RewriteUnion, children: children}
 }
 
-// flatten serializes the rewrite tree into a Subproblem arena with the root at index 0 and every
-// child index greater than its parent's.
+// flatten serializes the rewrite tree into a Subproblem arena, interning structurally identical
+// nodes to one slot (so the arena is a DAG: a leaf reached by two paths is stored once). The root
+// is at index 0 and every child's index is greater than its parent's.
 func flatten(root *rwNode) []ast.RewriteNode {
+	// Children must be interned before their parent's key can be computed, so this builds
+	// bottom-up: nodes are appended in post-order (children before parents, root last). The final
+	// reversal below flips that into the root-at-0, parents-before-children ordering.
 	var out []ast.RewriteNode
+	memo := make(map[string]int32)
 	var visit func(n *rwNode) int32
 	visit = func(n *rwNode) int32 {
-		idx := int32(len(out))
-		out = append(out, ast.RewriteNode{}) // reserve this node's slot before its children
-		var children []int32
-		for _, c := range n.children {
-			children = append(children, visit(c))
+		children := make([]int32, len(n.children))
+		for i, c := range n.children {
+			children[i] = visit(c)
 		}
-		out[idx] = ast.RewriteNode{
+		key := rewriteKey(n, children)
+		if idx, ok := memo[key]; ok {
+			return idx
+		}
+		idx := int32(len(out))
+		out = append(out, ast.RewriteNode{
 			Kind:            n.kind,
 			Relation:        n.relation,
 			SubjectType:     n.subjType,
 			SubjectRelation: n.subjRel,
 			Condition:       n.cond,
 			Children:        children,
-		}
+		})
+		memo[key] = idx
 		return idx
 	}
 	visit(root)
-	return out
+
+	// The root is appended last (it strictly contains every descendant, so it never interns). Map
+	// post-order index i to len-1-i: the root lands at 0 and, because a child always precedes its
+	// parents in post-order, every child's new index exceeds its parents'.
+	last := int32(len(out)) - 1
+	reversed := make([]ast.RewriteNode, len(out))
+	for i := range out {
+		node := out[i]
+		remapped := make([]int32, len(node.Children))
+		for j, c := range node.Children {
+			remapped[j] = last - c
+		}
+		node.Children = remapped
+		reversed[last-int32(i)] = node
+	}
+	return reversed
+}
+
+// rewriteKey is the interning identity of a node: its fields plus its already-interned child
+// indices. Two nodes share a slot only when this key matches.
+func rewriteKey(n *rwNode, children []int32) string {
+	var b strings.Builder
+	b.WriteByte(byte(n.kind))
+	for _, s := range [...]string{n.relation, n.subjType, n.subjRel, n.cond} {
+		b.WriteByte(0)
+		b.WriteString(s)
+	}
+	for _, c := range children {
+		b.WriteByte(0)
+		b.WriteString(strconv.Itoa(int(c)))
+	}
+	return b.String()
 }
 
 // pruned reports whether an edge can't reach the request's subject, mirroring FlattenNode.

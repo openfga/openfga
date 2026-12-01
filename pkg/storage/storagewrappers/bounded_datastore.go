@@ -103,10 +103,9 @@ type BoundedTupleReader struct {
 	throttled         atomic.Bool
 }
 
-// NewBoundedTupleReader returns a wrapper over a datastore that makes sure that there are, at most,
-// op.Concurrency concurrent calls to Read, ReadUserTuple, ReadUsersetTuples, and Resolver.Resolve.
-// Consumers can then rest assured that one client will not hoard all the database connections available.
-// If op.ThrottlingEnabled, calls beyond op.ThrottleThreshold additionally incur op.ThrottleDuration of latency.
+// NewBoundedTupleReader wraps a datastore so there are at most op.Concurrency concurrent calls to
+// Read, ReadUserTuple, ReadUsersetTuples, and Resolver.Resolve. If op.ThrottlingEnabled, calls
+// beyond op.ThrottleThreshold additionally incur op.ThrottleDuration of latency.
 func NewBoundedTupleReader(wrapped storage.RelationshipTupleReader, op *Operation) *BoundedTupleReader {
 	return &BoundedTupleReader{
 		RelationshipTupleReader: wrapped,

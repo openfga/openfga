@@ -60,9 +60,8 @@ func (m *sqliteTestContainer) RunSqliteTestDatabase(t testing.TB) DatastoreTestC
 }
 
 // RunSqliteInMemoryTestDatabase creates a shared-cache in-memory sqlite database, migrates it, and
-// returns a bootstrapped container. It keeps a connection pinned for the test's lifetime so the
-// in-memory database (and its schema) survives pool churn in both the migration handle and any
-// datastore later opened against the same uri.
+// pins a connection for the test's lifetime so the database and its schema survive pool churn in
+// the migration handle and any datastore later opened against the same uri.
 func (m *sqliteTestContainer) RunSqliteInMemoryTestDatabase(t testing.TB) DatastoreTestContainer {
 	m.uri = fmt.Sprintf("file:openfga_test_%s?mode=memory&cache=shared", ulid.Make().String())
 

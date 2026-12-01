@@ -193,6 +193,54 @@ func TestSqlWeight1_ResolverErrorPropagates(t *testing.T) {
 	require.ErrorIs(t, err, boom)
 }
 
+// TestFlattenInternsIdenticalNodes pins that structurally identical nodes collapse to one slot: the
+// arena is a DAG, the root is at index 0, and every child's index exceeds its parents'.
+func TestFlattenInternsIdenticalNodes(t *testing.T) {
+	rel3 := &rwNode{kind: ast.RewriteComputed, relation: "rel3", subjType: "user"}
+	// (rel3 OR rel5) BUT NOT (rel3 ... ) — rel3 appears in two branches as an identical node.
+	root := &rwNode{kind: ast.RewriteExclusion, children: []*rwNode{
+		{kind: ast.RewriteUnion, children: []*rwNode{
+			rel3,
+			{kind: ast.RewriteComputed, relation: "rel5", subjType: "user"},
+		}},
+		{kind: ast.RewriteExclusion, children: []*rwNode{
+			{kind: ast.RewriteComputed, relation: "rel3", subjType: "user"}, // distinct pointer, same shape
+			{kind: ast.RewriteComputed, relation: "rel4", subjType: "user"},
+		}},
+	}}
+
+	arena := flatten(root)
+
+	// rel3 is interned once even though it is referenced from two branches.
+	rel3Count := 0
+	for _, n := range arena {
+		if n.Kind == ast.RewriteComputed && n.Relation == "rel3" {
+			rel3Count++
+		}
+	}
+	require.Equal(t, 1, rel3Count, "identical rel3 leaves must share a single slot")
+
+	require.Equal(t, ast.RewriteExclusion, arena[0].Kind, "root must be at index 0")
+
+	// Collect the single rel3 index and confirm two distinct parents reference it.
+	var rel3Idx int32 = -1
+	for i, n := range arena {
+		if n.Kind == ast.RewriteComputed && n.Relation == "rel3" {
+			rel3Idx = int32(i)
+		}
+	}
+	parents := 0
+	for i := range arena {
+		for _, c := range arena[i].Children {
+			require.Greater(t, c, int32(i), "every child index must exceed its parent's")
+			if c == rel3Idx {
+				parents++
+			}
+		}
+	}
+	require.Equal(t, 2, parents, "the shared rel3 slot must have two parents")
+}
+
 type sqliteEnv struct {
 	ds *sqlitestorage.Datastore
 }
@@ -656,9 +704,8 @@ func TestSQLWeight1Integration_ConditionedFiltersUnknownCondition(t *testing.T) 
 }
 
 // TestSQLWeight1Integration_ConditionedPairsConditionsPerRelation pins per-relation condition
-// pairing: a rel1 tuple carrying rel2's condB and an unconditioned rel2 tuple are each excluded
-// even though their relation and condition appear elsewhere in the model, while correctly-paired
-// tuples grant.
+// pairing: a rel1 tuple carrying rel2's condB and an unconditioned rel2 tuple are each excluded,
+// while correctly-paired tuples grant.
 func TestSQLWeight1Integration_ConditionedPairsConditionsPerRelation(t *testing.T) {
 	e := setupSQLiteEnv(t)
 	g := mustGraph(t, `
