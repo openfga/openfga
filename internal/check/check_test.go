@@ -468,6 +468,80 @@ func TestGatherLogicalEdges(t *testing.T) {
 		require.Empty(t, resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, nil))
 	})
 
+	t.Run("plan_decided_skips_grouping", func(t *testing.T) {
+		// inside a planned weight-1 group the nested operators must not be grouped (and planned) again
+		mg, err := modelgraph.New(testutils.MustTransformDSLToProtoWithID(`
+			model
+			  schema 1.1
+			type user
+			type group
+			  relations
+			    define member: [user]
+			type document
+			  relations
+			    define viewer: [user, user:*, group#member]`))
+		require.NoError(t, err)
+
+		node, ok := mg.GetNodeByID("document#viewer")
+		require.True(t, ok)
+
+		edges, err := mg.FlattenNode(node, "user", false, "")
+		require.NoError(t, err)
+		require.Len(t, edges, 3)
+
+		resolver := New(Config{Model: mg})
+		req, err := NewRequest(RequestParams{
+			StoreID:  ulid.Make().String(),
+			Model:    mg,
+			TupleKey: tuple.NewTupleKey("document:1", "viewer", "user:alice"),
+		})
+		require.NoError(t, err)
+
+		// control: without the mark the weight-1 edges are grouped
+		require.Len(t, resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, edges), 2)
+
+		logicalEdges := resolver.GatherLogicalEdges(withWeightOnePlanDecided(context.Background(), req), req, node, authzGraph.UnionOperator, edges)
+		require.Len(t, logicalEdges, len(edges))
+		for i, le := range logicalEdges {
+			require.Nil(t, le.Node)
+			require.Equal(t, []*authzGraph.WeightedAuthorizationModelEdge{edges[i]}, le.Edges)
+		}
+	})
+
+	t.Run("plan_decided_only_applies_to_the_same_request", func(t *testing.T) {
+		// A dispatched subproblem (e.g. the TTU in `... or viewer from parent`) gets its own *Request,
+		// so a context marked for the parent request must not stop it from grouping (and planning).
+		mg, err := modelgraph.New(testutils.MustTransformDSLToProtoWithID(`
+			model
+			  schema 1.1
+			type user
+			type document
+			  relations
+			    define editor: [user]
+			    define viewer: [user] or editor`))
+		require.NoError(t, err)
+
+		node, ok := mg.GetNodeByID("document#viewer")
+		require.True(t, ok)
+		edges, err := mg.FlattenNode(node, "user", false, "")
+		require.NoError(t, err)
+		require.Len(t, edges, 2)
+
+		resolver := New(Config{Model: mg})
+		req, err := NewRequest(RequestParams{
+			StoreID:  ulid.Make().String(),
+			Model:    mg,
+			TupleKey: tuple.NewTupleKey("document:1", "viewer", "user:alice"),
+		})
+		require.NoError(t, err)
+		childReq := req.cloneWithTupleKey(tuple.NewTupleKey("document:2", "viewer", "user:alice"))
+
+		ctx := withWeightOnePlanDecided(context.Background(), req)
+
+		require.Equal(t, []string{"single:user", "single:user"}, describe(t, resolver.GatherLogicalEdges(ctx, req, node, authzGraph.UnionOperator, edges)))
+		require.Equal(t, []string{"group:[user,user]"}, describe(t, resolver.GatherLogicalEdges(ctx, childReq, node, authzGraph.UnionOperator, edges)))
+	})
+
 	t.Run("recursive_flatten_groups_same_weight_one_edges", func(t *testing.T) {
 		// A group LogicalEdge is cached under NodeCacheKey(node), so ResolveRecursive (which flattens
 		// node while skipping the recursive relation) must group the same weight-1 edges that
@@ -506,6 +580,13 @@ func TestGatherLogicalEdges(t *testing.T) {
 
 				resolver := New(Config{Model: mg})
 
+				req, err := NewRequest(RequestParams{
+					StoreID:  ulid.Make().String(),
+					Model:    mg,
+					TupleKey: tuple.NewTupleKey("document:1", "viewer", "user:alice"),
+				})
+				require.NoError(t, err)
+
 				node, ok := mg.GetNodeByID("document#viewer")
 				require.True(t, ok)
 
@@ -519,8 +600,8 @@ func TestGatherLogicalEdges(t *testing.T) {
 				nonRecursiveEdges, err := mg.FlattenNode(recursiveEdge.GetTo(), "user", false, recursiveEdge.GetRecursiveRelation())
 				require.NoError(t, err)
 
-				fullWeightOne, _ := resolver.SplitWeightOne("user", fullEdges...)
-				nonRecursiveWeightOne, _ := resolver.SplitWeightOne("user", nonRecursiveEdges...)
+				fullWeightOne, _ := resolver.SplitWeightOne(context.Background(), req, node, fullEdges)
+				nonRecursiveWeightOne, _ := resolver.SplitWeightOne(context.Background(), req, recursiveEdge.GetTo(), nonRecursiveEdges)
 				require.GreaterOrEqual(t, len(fullWeightOne), 2)
 				require.ElementsMatch(t, fullWeightOne, nonRecursiveWeightOne)
 			})

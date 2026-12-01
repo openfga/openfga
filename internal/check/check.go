@@ -37,10 +37,8 @@ var ErrPanicRequest = errors.New("invalid check request")
 var ErrWildcardInvalidRequest = errors.New("wildcard request cannot be resolved when intersection or exclusion is involved")
 var ErrInvalidLogicalEdge = errors.New("a group of logical edges is required to have an associated node")
 
-// LogicalEdge is either a single edge (exactly one entry in Edges; Node and Operator are ignored)
-// or a group of weight-1 Edges that share a parent Node (more than one entry in Edges; Node
-// required), combined with the Operator of the caller that built it (graph.UnionOperator,
-// graph.IntersectionOperator or graph.ExclusionOperator).
+// LogicalEdge is either a single edge
+// or a group of weight-1 Edges that share a parent Node, with the Operator of the caller
 type LogicalEdge struct {
 	Node     *graph.WeightedAuthorizationModelNode
 	Operator string
@@ -382,16 +380,23 @@ func (r *Resolver) ResolveUnionEdges(ctx context.Context, req *Request, edges []
 	return &Response{Allowed: false}, nil
 }
 
-// SplitWeightOne returns two slices of edges to the terminal type - the first is all weight-1 edges
-// and the second is all weight > 1 edges.
-func (r *Resolver) SplitWeightOne(terminal string, edges ...*graph.WeightedAuthorizationModelEdge) ([]*graph.WeightedAuthorizationModelEdge, []*graph.WeightedAuthorizationModelEdge) {
+// SplitWeightOne splits node's edges into one group of weight-1 edges and the rest as ungrouped edges
+func (r *Resolver) SplitWeightOne(ctx context.Context, req *Request, node *graph.WeightedAuthorizationModelNode, edges []*graph.WeightedAuthorizationModelEdge) (groupedEdges, ungroupedEdges []*graph.WeightedAuthorizationModelEdge) {
+	if len(edges) < 2 || !r.canGroupWeightOne(ctx, req) {
+		return nil, edges
+	}
+
+	if nodeWeight, _ := r.model.GetNodeWeight(node, req.GetUserType()); nodeWeight == 1 {
+		return edges, nil
+	}
+
 	dst := make([]*graph.WeightedAuthorizationModelEdge, len(edges))
 
 	// weight-1 edges fill from the front, weight > 1 from the back.
 	left, right := 0, len(edges)-1
 
 	for _, e := range edges {
-		if w, _ := r.model.GetEdgeWeight(e, terminal); w == 1 {
+		if w, _ := r.model.GetEdgeWeight(e, req.GetUserType()); w == 1 {
 			dst[left] = e
 			left++
 		} else {
@@ -400,68 +405,41 @@ func (r *Resolver) SplitWeightOne(terminal string, edges ...*graph.WeightedAutho
 		}
 	}
 
+	if left < 2 {
+		return nil, dst
+	}
 	return dst[:left], dst[left:]
 }
 
 // weightOnePlanDecidedCtxKey marks a context that resolves the inside of a planned weight-1 group.
 type weightOnePlanDecidedCtxKey struct{}
 
-// withWeightOnePlanDecided marks ctx as resolving a weight-1 group whose plan was already selected.
-// Everything reachable from a weight-1 group is weight-1 for the same user type, so the mark never
-// reaches a weight > 1 subproblem: those are resolved from a sibling, unmarked context.
-func withWeightOnePlanDecided(ctx context.Context) context.Context {
-	return context.WithValue(ctx, weightOnePlanDecidedCtxKey{}, struct{}{})
+func withWeightOnePlanDecided(ctx context.Context, req *Request) context.Context {
+	return context.WithValue(ctx, weightOnePlanDecidedCtxKey{}, req)
 }
 
-func weightOnePlanDecided(ctx context.Context) bool {
-	return ctx.Value(weightOnePlanDecidedCtxKey{}) != nil
+// weightOnePlanDecided reports whether ctx is inside a planned weight-1 group of this same req.
+func weightOnePlanDecided(ctx context.Context, req *Request) bool {
+	decided, _ := ctx.Value(weightOnePlanDecidedCtxKey{}).(*Request)
+	return decided != nil && decided == req
 }
 
-// canGroupWeightOne reports whether group LogicalEdges can be built: SQL optimizations are enabled,
-// the datastore provides a SQL resolver for the request's consistency, and ctx is not already inside
-// a planned weight-1 group (whose nested operators must not be planned again).
+// canGroupWeightOne reports whether group LogicalEdges can be built
 func (r *Resolver) canGroupWeightOne(ctx context.Context, req *Request) bool {
 	// TODO: add r.sqlOptimizationsEnabled && r.datastore.Resolver(req.GetConsistency()) != nil after SQL strategy is added
-	return !weightOnePlanDecided(ctx)
+	return !weightOnePlanDecided(ctx, req)
 }
 
-// GatherLogicalEdges returns the LogicalEdge-s for edges. When grouping is not possible (see
-// canGroupWeightOne) every edge is a single LogicalEdge, in order. Otherwise all weight-1 edges are combined in a group LogicalEdge
-// carrying the caller's operator, and each weight > 1 edge is a single LogicalEdge; edge ordering
-// is NOT preserved.
+// GatherLogicalEdges returns the LogicalEdges
 func (r *Resolver) GatherLogicalEdges(ctx context.Context, req *Request, node *graph.WeightedAuthorizationModelNode, operator string, edges []*graph.WeightedAuthorizationModelEdge) []LogicalEdge {
-	if len(edges) == 1 {
-		return []LogicalEdge{{Edges: edges[0:1:1]}}
+	groupedEdges, ungroupedEdges := r.SplitWeightOne(ctx, req, node, edges)
+
+	logicalEdges := make([]LogicalEdge, 0, min(len(groupedEdges), 1)+len(ungroupedEdges))
+	if len(groupedEdges) > 0 {
+		logicalEdges = append(logicalEdges, LogicalEdge{Node: node, Operator: operator, Edges: groupedEdges})
 	}
-
-	if !r.canGroupWeightOne(ctx, req) {
-		logicalEdges := make([]LogicalEdge, len(edges))
-		for i := range edges {
-			logicalEdges[i] = LogicalEdge{Edges: edges[i : i+1 : i+1]}
-		}
-		return logicalEdges
-	}
-
-	if nodeWeight, _ := r.model.GetNodeWeight(node, req.GetUserType()); nodeWeight == 1 {
-		// If the node is weight-1, all of its edges are weight-1
-		return []LogicalEdge{{Node: node, Operator: operator, Edges: edges}}
-	}
-
-	weightOneEdges, weightTwoPlusEdges := r.SplitWeightOne(req.GetUserType(), edges...)
-
-	// One LogicalEdge for all weightOneEdges + one LogicalEdge for each weightTwoPlusEdges
-	logicalEdges := make([]LogicalEdge, 0, 1+len(weightTwoPlusEdges))
-
-	switch len(weightOneEdges) {
-	case 0:
-	case 1:
-		logicalEdges = append(logicalEdges, LogicalEdge{Edges: weightOneEdges[0:1:1]})
-	default:
-		logicalEdges = append(logicalEdges, LogicalEdge{Node: node, Operator: operator, Edges: weightOneEdges})
-	}
-
-	for i := range weightTwoPlusEdges {
-		logicalEdges = append(logicalEdges, LogicalEdge{Edges: weightTwoPlusEdges[i : i+1 : i+1]})
+	for i := range ungroupedEdges {
+		logicalEdges = append(logicalEdges, LogicalEdge{Edges: ungroupedEdges[i : i+1 : i+1]})
 	}
 	return logicalEdges
 }
@@ -1046,7 +1024,7 @@ func (r *Resolver) ResolveLogicalEdge(ctx context.Context, req *Request, logical
 	if true {
 		// the default plan covers the whole weight-1 subtree, so nested weight-1 operators are
 		// resolved as single edges and never grouped (or planned) again.
-		ctx = withWeightOnePlanDecided(ctx)
+		ctx = withWeightOnePlanDecided(ctx, req)
 		return r.groupStrategies[DefaultPlan.Name].ExecuteOperator(ctx, req, logicalEdge)
 	}
 
@@ -1063,7 +1041,7 @@ func (r *Resolver) ResolveLogicalEdge(ctx context.Context, req *Request, logical
 
 	plan := selector.Select(candidates)
 
-	ctx = withWeightOnePlanDecided(ctx)
+	ctx = withWeightOnePlanDecided(ctx, req)
 	return r.executeStrategy(ctx, selector, plan, func() (*Response, error) {
 		return r.groupStrategies[plan.Name].ExecuteOperator(ctx, req, logicalEdge)
 	})
