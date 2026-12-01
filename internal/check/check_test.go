@@ -23,6 +23,7 @@ import (
 	"github.com/openfga/openfga/internal/modelgraph"
 	"github.com/openfga/openfga/internal/planner"
 	"github.com/openfga/openfga/pkg/storage"
+	"github.com/openfga/openfga/pkg/storage/adapter"
 	"github.com/openfga/openfga/pkg/storage/cache/keys"
 	"github.com/openfga/openfga/pkg/storage/memory"
 	"github.com/openfga/openfga/pkg/testutils"
@@ -42,7 +43,8 @@ func TestResolveUnion(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
+		// A SQL resolver plus the flag make the weight-1 edges a group cached under NodeCacheKey.
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(&fakeResolver{}).AnyTimes()
 		mockCache := mocks.NewMockInMemoryCache[any](ctrl)
 
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -64,6 +66,8 @@ func TestResolveUnion(t *testing.T) {
 			Cache:                     mockCache,
 			ConcurrencyLimit:          10,
 			LastCacheInvalidationTime: time.Now().Add(-time.Hour),
+			Planner:                   newDefaultPlanner(ctrl),
+			SQLOptimizationsEnabled:   true,
 		})
 
 		req, err := NewRequest(RequestParams{
@@ -94,7 +98,8 @@ func TestResolveUnion(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
+		// A SQL resolver plus the flag make the weight-1 edges a group cached under NodeCacheKey.
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(&fakeResolver{}).AnyTimes()
 		mockCache := mocks.NewMockInMemoryCache[any](ctrl)
 
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -186,6 +191,8 @@ func TestResolveUnion(t *testing.T) {
 			Cache:                     mockCache,
 			ConcurrencyLimit:          10,
 			LastCacheInvalidationTime: time.Now().Add(-time.Hour),
+			Planner:                   newDefaultPlanner(ctrl),
+			SQLOptimizationsEnabled:   true,
 		})
 
 		defaultStrategy := NewDefault(mg, resolver, 10)
@@ -209,7 +216,8 @@ func TestResolveUnion(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
+		// A SQL resolver plus the flag make the weight-1 edges a group cached under NodeCacheKey.
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(&fakeResolver{}).AnyTimes()
 		mockCache := mocks.NewMockInMemoryCache[any](ctrl)
 
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -260,6 +268,8 @@ func TestResolveUnion(t *testing.T) {
 			Cache:                     mockCache,
 			ConcurrencyLimit:          10,
 			LastCacheInvalidationTime: time.Now().Add(-time.Hour),
+			Planner:                   newDefaultPlanner(ctrl),
+			SQLOptimizationsEnabled:   true,
 		})
 
 		res, err := resolver.ResolveUnion(context.Background(), req, node, nil)
@@ -271,7 +281,7 @@ func TestResolveUnion(t *testing.T) {
 func TestGatherLogicalEdges(t *testing.T) {
 	// describe renders each LogicalEdge as a comparable string so results can be asserted
 	// with ElementsMatch; ordering is intentionally ignored since GatherLogicalEdges does
-	// not preserve edge ordering. A group LogicalEdge is rendered as "group:[<sorted to labels>]"
+	// not preserve edge ordering. A group LogicalEdge is rendered as "group(<operator>):[<sorted to labels>]"
 	// and a single LogicalEdge as "single:<to label>".
 	describe := func(t *testing.T, les []LogicalEdge) []string {
 		t.Helper()
@@ -287,9 +297,19 @@ func TestGatherLogicalEdges(t *testing.T) {
 				labels = append(labels, edge.GetTo().GetUniqueLabel())
 			}
 			sort.Strings(labels)
-			out = append(out, "group:["+strings.Join(labels, ",")+"]")
+			out = append(out, "group("+le.Operator+"):["+strings.Join(labels, ",")+"]")
 		}
 		return out
+	}
+
+	// newSQLResolver builds a Resolver for which SQL optimizations are available, so weight-1
+	// edges are grouped.
+	newSQLResolver := func(t *testing.T, mg *modelgraph.AuthorizationModelGraph) *Resolver {
+		t.Helper()
+		ctrl := gomock.NewController(t)
+		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(&fakeResolver{}).AnyTimes()
+		return New(Config{Model: mg, Datastore: mockDatastore, SQLOptimizationsEnabled: true})
 	}
 
 	tests := []struct {
@@ -349,7 +369,7 @@ func TestGatherLogicalEdges(t *testing.T) {
 			relation: "member",
 			nodeID:   "group#member",
 			numEdges: 2,
-			expected: []string{"group:[user,user]"},
+			expected: []string{"group(union):[user,user]"},
 		},
 		{
 			// node weight > 1 with no weight-1 edges: every edge becomes its own single LogicalEdge.
@@ -411,7 +431,7 @@ func TestGatherLogicalEdges(t *testing.T) {
 			relation: "viewer",
 			nodeID:   "document#viewer",
 			numEdges: 3,
-			expected: []string{"group:[user,user:*]", "single:group#member"},
+			expected: []string{"group(union):[user,user:*]", "single:group#member"},
 		},
 	}
 
@@ -420,7 +440,7 @@ func TestGatherLogicalEdges(t *testing.T) {
 			mg, err := modelgraph.New(testutils.MustTransformDSLToProtoWithID(tt.model))
 			require.NoError(t, err)
 
-			resolver := New(Config{Model: mg})
+			resolver := newSQLResolver(t, mg)
 
 			req, err := NewRequest(RequestParams{
 				StoreID:  ulid.Make().String(),
@@ -436,7 +456,7 @@ func TestGatherLogicalEdges(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, edges, tt.numEdges)
 
-			require.ElementsMatch(t, tt.expected, describe(t, resolver.GatherLogicalEdges(req, node, edges)))
+			require.ElementsMatch(t, tt.expected, describe(t, resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, edges)))
 		})
 	}
 
@@ -465,7 +485,64 @@ func TestGatherLogicalEdges(t *testing.T) {
 		node, ok := mg.GetNodeByID("document#viewer")
 		require.True(t, ok)
 
-		require.Empty(t, resolver.GatherLogicalEdges(req, node, nil))
+		require.Empty(t, resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, nil))
+	})
+
+	t.Run("without_grouping_returns_single_edges_in_order", func(t *testing.T) {
+		mg, err := modelgraph.New(testutils.MustTransformDSLToProtoWithID(`
+			model
+			  schema 1.1
+			type user
+			type group
+			  relations
+			    define member: [user]
+			type document
+			  relations
+			    define viewer: [user, user:*, group#member]`))
+		require.NoError(t, err)
+
+		node, ok := mg.GetNodeByID("document#viewer")
+		require.True(t, ok)
+
+		edges, err := mg.FlattenNode(node, "user", false, "")
+		require.NoError(t, err)
+		require.Len(t, edges, 3)
+
+		tests := []struct {
+			name        string
+			sqlEnabled  bool
+			sqlResolver adapter.Resolver
+			ctx         context.Context
+		}{
+			{name: "flag_disabled", sqlEnabled: false, sqlResolver: &fakeResolver{}, ctx: context.Background()},
+			{name: "no_sql_resolver", sqlEnabled: true, sqlResolver: nil, ctx: context.Background()},
+			// inside a planned weight-1 group the nested operators must not be grouped (and planned) again
+			{name: "weight_one_plan_already_decided", sqlEnabled: true, sqlResolver: &fakeResolver{}, ctx: withWeightOnePlanDecided(context.Background())},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				ctrl := gomock.NewController(t)
+				mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
+				mockDatastore.EXPECT().Resolver(gomock.Any()).Return(tt.sqlResolver).AnyTimes()
+
+				resolver := New(Config{Model: mg, Datastore: mockDatastore, SQLOptimizationsEnabled: tt.sqlEnabled})
+
+				req, err := NewRequest(RequestParams{
+					StoreID:  ulid.Make().String(),
+					Model:    mg,
+					TupleKey: tuple.NewTupleKey("document:1", "viewer", "user:alice"),
+				})
+				require.NoError(t, err)
+
+				logicalEdges := resolver.GatherLogicalEdges(tt.ctx, req, node, authzGraph.UnionOperator, edges)
+				require.Len(t, logicalEdges, len(edges))
+				for i, le := range logicalEdges {
+					require.Nil(t, le.Node)
+					require.Equal(t, []*authzGraph.WeightedAuthorizationModelEdge{edges[i]}, le.Edges)
+				}
+			})
+		}
 	})
 
 	t.Run("recursive_flatten_groups_same_weight_one_edges", func(t *testing.T) {
@@ -580,7 +657,7 @@ func TestResolveUnionEdges(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, ok)
 
-		logicalEdges := resolver.GatherLogicalEdges(req, node, edges)
+		logicalEdges := resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, edges)
 
 		res, err := resolver.ResolveUnionEdges(context.Background(), req, logicalEdges, nil)
 		require.NoError(t, err)
@@ -633,7 +710,7 @@ func TestResolveUnionEdges(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, ok)
 
-		logicalEdges := resolver.GatherLogicalEdges(req, node, edges)
+		logicalEdges := resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, edges)
 
 		res, err := resolver.ResolveUnionEdges(context.Background(), req, logicalEdges, nil)
 		require.NoError(t, err)
@@ -686,7 +763,7 @@ func TestResolveUnionEdges(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, ok)
 
-		logicalEdges := resolver.GatherLogicalEdges(req, node, edges)
+		logicalEdges := resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, edges)
 
 		res, err := resolver.ResolveUnionEdges(context.Background(), req, logicalEdges, nil)
 		require.Error(t, err)
@@ -733,7 +810,7 @@ func TestResolveUnionEdges(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		mockCache.EXPECT().Get(NodeCacheKey(req, node)).Return(nil).Times(1)
+		// SQL optimizations are off, so the edges are not grouped and only edge keys are looked up.
 		mockCache.EXPECT().Get(EdgeCacheKey(req, edges[0])).Return(nil).Times(1)
 		mockCache.EXPECT().Get(EdgeCacheKey(req, edges[1])).Return(nil).Times(1)
 
@@ -750,7 +827,7 @@ func TestResolveUnionEdges(t *testing.T) {
 			ConcurrencyLimit: 10,
 		})
 
-		logicalEdges := resolver.GatherLogicalEdges(req, node, edges)
+		logicalEdges := resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, edges)
 
 		res, err := resolver.ResolveUnionEdges(ctx, req, logicalEdges, nil)
 		require.Error(t, err)
@@ -904,7 +981,7 @@ func TestResolveUnionEdges(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, edges, 1)
 
-		logicalEdges := resolver.GatherLogicalEdges(req, node, edges)
+		logicalEdges := resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, edges)
 
 		res, err := resolver.ResolveUnionEdges(context.Background(), req, logicalEdges, nil)
 		require.NoError(t, err)
@@ -953,7 +1030,7 @@ func TestResolveUnionEdges(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, edges)
 
-		logicalEdges := resolver.GatherLogicalEdges(req, node, edges)
+		logicalEdges := resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, edges)
 
 		res, err := resolver.ResolveUnionEdges(context.Background(), req, logicalEdges, nil)
 		require.NoError(t, err)
@@ -1018,11 +1095,33 @@ func TestResolveUnionEdges(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 
-		logicalEdges := resolver.GatherLogicalEdges(req, node, edges)
+		logicalEdges := resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, edges)
 
 		_, err = resolver.ResolveUnionEdges(ctx, req, logicalEdges, nil)
 		require.ErrorIs(t, err, context.Canceled)
 	})
+}
+
+// sqlCapableReader reports a non-nil SQL resolver so the Resolver builds group LogicalEdges,
+// while every tuple read still goes to the wrapped datastore.
+type sqlCapableReader struct {
+	storage.RelationshipTupleReader
+}
+
+func (sqlCapableReader) Resolver(openfgav1.ConsistencyPreference) adapter.Resolver {
+	return &fakeResolver{}
+}
+
+// newDefaultPlanner returns a planner that always selects DefaultPlan, so group LogicalEdges
+// resolve through DefaultStrategy.
+func newDefaultPlanner(ctrl *gomock.Controller) *mocks.MockManager {
+	selector := mocks.NewMockSelector(ctrl)
+	selector.EXPECT().Select(gomock.Any()).Return(DefaultPlan).AnyTimes()
+	selector.EXPECT().UpdateStats(gomock.Any(), gomock.Any()).AnyTimes()
+
+	manager := mocks.NewMockManager(ctrl)
+	manager.EXPECT().GetPlanSelector(gomock.Any()).Return(selector).AnyTimes()
+	return manager
 }
 
 // alwaysFalseNilErrStrategy simulates DefaultStrategy.execute returning ({false}, nil)
@@ -1052,8 +1151,9 @@ func (s *alwaysFalseNilErrStrategy) TTU(_ context.Context, _ *Request, _ *authzG
 }
 
 func TestResolveLogicalEdge_SQLOptimizationsFlag(t *testing.T) {
-	// group#member fans out into multiple weight-1 edges, so ResolveLogicalEdge routes it
-	// through a GroupStrategy (the SQL-gated path) rather than a single-edge resolution.
+	// group#member fans out into multiple weight-1 edges. With SQL optimizations on they form a
+	// group LogicalEdge that ResolveLogicalEdge plans and routes through a GroupStrategy; with them
+	// off, GatherLogicalEdges never groups them, so no planner or strategy is consulted.
 	model := testutils.MustTransformDSLToProtoWithID(`
 		model
 		  schema 1.1
@@ -1070,7 +1170,7 @@ func TestResolveLogicalEdge_SQLOptimizationsFlag(t *testing.T) {
 	node, ok := mg.GetNodeByID("group#member")
 	require.True(t, ok)
 
-	t.Run("flag_off_uses_default_and_skips_planner_and_sql", func(t *testing.T) {
+	t.Run("flag_off_resolves_edges_directly_and_skips_planner_and_strategies", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
 
@@ -1078,16 +1178,17 @@ func TestResolveLogicalEdge_SQLOptimizationsFlag(t *testing.T) {
 
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
 		// A non-nil querier normally makes the SQL strategy eligible; the disabled flag must
-		// still force the default strategy.
+		// still resolve the exploded edges directly.
 		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(&fakeResolver{}).AnyTimes()
+		mockDatastore.EXPECT().ReadUserTuple(gomock.Any(), storeID, gomock.Any(), gomock.Any()).
+			Return(&openfgav1.Tuple{Key: tuple.NewTupleKey("group:1", "member", "user:maria")}, nil).
+			MinTimes(1).MaxTimes(2)
 
-		// No expectations: the planner must not be consulted.
+		// No expectations: neither the planner nor any group strategy may be consulted.
 		mockPlanner := mocks.NewMockManager(ctrl)
 
 		defaultStrategy := NewMockGroupStrategy(ctrl)
 		sqlStrategy := NewMockGroupStrategy(ctrl)
-
-		defaultStrategy.EXPECT().Union(gomock.Any(), gomock.Any(), gomock.Any()).Return(&Response{Allowed: true}, nil).Times(1)
 
 		resolver := New(Config{
 			Model:                   mg,
@@ -1108,10 +1209,8 @@ func TestResolveLogicalEdge_SQLOptimizationsFlag(t *testing.T) {
 			TupleKey: tuple.NewTupleKey("group:1", "member", "user:maria"),
 		})
 		require.NoError(t, err)
-		edges, err := mg.FlattenNode(node, req.GetUserType(), req.IsTypedWildcard(), "")
-		require.NoError(t, err)
 
-		res, err := resolver.ResolveLogicalEdge(context.Background(), req, &LogicalEdge{Node: node, Edges: edges}, nil)
+		res, err := resolver.ResolveUnion(context.Background(), req, node, nil)
 		require.NoError(t, err)
 		require.True(t, res.GetAllowed())
 	})
@@ -1139,7 +1238,7 @@ func TestResolveLogicalEdge_SQLOptimizationsFlag(t *testing.T) {
 		defaultStrategy := NewMockGroupStrategy(ctrl)
 		sqlStrategy := NewMockGroupStrategy(ctrl)
 
-		sqlStrategy.EXPECT().Union(gomock.Any(), gomock.Any(), gomock.Any()).Return(&Response{Allowed: true}, nil).Times(1)
+		sqlStrategy.EXPECT().ExecuteOperator(gomock.Any(), gomock.Any(), gomock.Any()).Return(&Response{Allowed: true}, nil).Times(1)
 
 		resolver := New(Config{
 			Model:                   mg,
@@ -1163,7 +1262,7 @@ func TestResolveLogicalEdge_SQLOptimizationsFlag(t *testing.T) {
 		edges, err := mg.FlattenNode(node, req.GetUserType(), req.IsTypedWildcard(), "")
 		require.NoError(t, err)
 
-		res, err := resolver.ResolveLogicalEdge(context.Background(), req, &LogicalEdge{Node: node, Edges: edges}, nil)
+		res, err := resolver.ResolveLogicalEdge(context.Background(), req, &LogicalEdge{Node: node, Operator: authzGraph.UnionOperator, Edges: edges}, nil)
 		require.NoError(t, err)
 		require.True(t, res.GetAllowed())
 	})
@@ -1674,11 +1773,12 @@ func TestResolveIntersection(t *testing.T) {
 				require.NoError(t, ds.Write(context.Background(), storeID, nil, tt.tuples))
 
 				resolver := New(Config{
-					Model:            mg,
-					Datastore:        ds,
-					Cache:            storage.NewNoopCache(),
-					Planner:          planner.New(&planner.Config{}),
-					ConcurrencyLimit: 10,
+					Model:                   mg,
+					Datastore:               sqlCapableReader{ds},
+					Cache:                   storage.NewNoopCache(),
+					Planner:                 newDefaultPlanner(gomock.NewController(t)),
+					ConcurrencyLimit:        10,
+					SQLOptimizationsEnabled: true,
 				})
 
 				req, err := NewRequest(RequestParams{
@@ -1690,9 +1790,10 @@ func TestResolveIntersection(t *testing.T) {
 
 				edges, ok := mg.GetEdgesFromNode(node)
 				require.True(t, ok)
-				logicalEdges := resolver.GatherLogicalEdges(req, node, edges)
+				logicalEdges := resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.IntersectionOperator, edges)
 				require.Len(t, logicalEdges, 2)
 				require.NotNil(t, logicalEdges[0].Node)
+				require.Equal(t, authzGraph.IntersectionOperator, logicalEdges[0].Operator)
 				require.Len(t, logicalEdges[0].Edges, 2)
 				require.Nil(t, logicalEdges[1].Node)
 
@@ -1747,11 +1848,15 @@ func TestResolveIntersection(t *testing.T) {
 				storeID := ulid.Make().String()
 				require.NoError(t, ds.Write(context.Background(), storeID, nil, tt.tuples))
 
+				// The SQL-capable reader makes (a or b) a group LogicalEdge; the default planner
+				// resolves it through DefaultStrategy against ds.
 				resolver := New(Config{
-					Model:            mg,
-					Datastore:        ds,
-					Cache:            storage.NewNoopCache(),
-					ConcurrencyLimit: 10,
+					Model:                   mg,
+					Datastore:               sqlCapableReader{ds},
+					Cache:                   storage.NewNoopCache(),
+					Planner:                 newDefaultPlanner(gomock.NewController(t)),
+					ConcurrencyLimit:        10,
+					SQLOptimizationsEnabled: true,
 				})
 
 				req, err := NewRequest(RequestParams{
@@ -2307,8 +2412,8 @@ func TestResolveExclusion(t *testing.T) {
 	})
 
 	t.Run("weight_one_base_and_subtract_resolve_as_one_group_exclusion", func(t *testing.T) {
-		// Both edges are weight-1, so they are grouped on the exclusion node and the group
-		// strategy's Exclusion result (or error) is returned unchanged.
+		// Both edges are weight-1 and SQL optimizations are available, so they are grouped on the
+		// exclusion node and the planned group strategy's Exclusion result (or error) is returned unchanged.
 		strategyErr := errors.New("strategy error")
 		tests := []struct {
 			name        string
@@ -2348,15 +2453,28 @@ func TestResolveExclusion(t *testing.T) {
 
 				mockGroupStrategy := NewMockGroupStrategy(ctrl)
 				mockGroupStrategy.EXPECT().
-					Exclusion(gomock.Any(), gomock.Any(), &LogicalEdge{Node: exclusionNode, Edges: exclusionEdges}).
+					ExecuteOperator(gomock.Any(), gomock.Any(), &LogicalEdge{Node: exclusionNode, Operator: authzGraph.ExclusionOperator, Edges: exclusionEdges}).
 					Return(tt.res, tt.err).Times(1)
 
+				// The group strategies are only planned with SQL optimizations on; the planner
+				// picks the default plan so the mocked strategy is the one called.
+				mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
+				mockDatastore.EXPECT().Resolver(gomock.Any()).Return(&fakeResolver{}).AnyTimes()
+
+				mockSelector := mocks.NewMockSelector(ctrl)
+				mockSelector.EXPECT().Select(gomock.Any()).Return(DefaultPlan).Times(1)
+				mockSelector.EXPECT().UpdateStats(gomock.Any(), gomock.Any()).AnyTimes()
+				mockPlanner := mocks.NewMockManager(ctrl)
+				mockPlanner.EXPECT().GetPlanSelector(gomock.Any()).Return(mockSelector).Times(1)
+
 				resolver := New(Config{
-					Model:            mg,
-					Datastore:        mocks.NewMockRelationshipTupleReader(ctrl),
-					Cache:            storage.NewNoopCache(),
-					ConcurrencyLimit: 10,
-					GroupStrategies:  map[string]GroupStrategy{DefaultStrategyName: mockGroupStrategy},
+					Model:                   mg,
+					Datastore:               mockDatastore,
+					Cache:                   storage.NewNoopCache(),
+					Planner:                 mockPlanner,
+					ConcurrencyLimit:        10,
+					GroupStrategies:         map[string]GroupStrategy{DefaultStrategyName: mockGroupStrategy},
+					SQLOptimizationsEnabled: true,
 				})
 
 				req, err := NewRequest(RequestParams{
@@ -2376,6 +2494,55 @@ func TestResolveExclusion(t *testing.T) {
 				require.Equal(t, tt.res.GetAllowed(), res.GetAllowed())
 			})
 		}
+	})
+
+	t.Run("weight_one_base_and_subtract_without_sql_optimizations_skip_group_strategies", func(t *testing.T) {
+		// With SQL optimizations off, base and subtract are resolved as two single edges and
+		// neither the planner nor any GroupStrategy is consulted, even though both are weight-1.
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		mg, err := modelgraph.New(testutils.MustTransformDSLToProtoWithID(`
+			model
+			  schema 1.1
+			type user
+			type document
+			  relations
+			    define editor: [user]
+			    define banned: [user]
+			    define viewer: editor but not banned`))
+		require.NoError(t, err)
+
+		edges, ok := mg.GetEdgesFromNodeID("document#viewer")
+		require.True(t, ok)
+		exclusionNode := edges[0].GetTo()
+
+		ds := memory.New()
+		storeID := ulid.Make().String()
+		require.NoError(t, ds.Write(context.Background(), storeID, nil, []*openfgav1.TupleKey{
+			tuple.NewTupleKey("document:1", "editor", "user:maria"),
+		}))
+
+		resolver := New(Config{
+			Model:            mg,
+			Datastore:        sqlCapableReader{ds},
+			Cache:            storage.NewNoopCache(),
+			ConcurrencyLimit: 10,
+			// No expectations: neither may be consulted.
+			Planner:         mocks.NewMockManager(ctrl),
+			GroupStrategies: map[string]GroupStrategy{DefaultStrategyName: NewMockGroupStrategy(ctrl), SQLStrategyName: NewMockGroupStrategy(ctrl)},
+		})
+
+		req, err := NewRequest(RequestParams{
+			StoreID:  storeID,
+			Model:    mg,
+			TupleKey: tuple.NewTupleKey("document:1", "viewer", "user:maria"),
+		})
+		require.NoError(t, err)
+
+		res, err := resolver.ResolveExclusion(context.Background(), req, exclusionNode)
+		require.NoError(t, err)
+		require.True(t, res.GetAllowed())
 	})
 
 	t.Run("returns_error_when_wildcard_request", func(t *testing.T) {
@@ -7761,12 +7928,15 @@ func TestCheck_LogicalDirectGroupingOperand(t *testing.T) {
 			storeID := ulid.Make().String()
 			require.NoError(t, ds.Write(context.Background(), storeID, nil, tt.tuples))
 
+			// The SQL-capable reader makes the grouping node's edges a group LogicalEdge; the
+			// default planner resolves it through DefaultStrategy against ds.
 			resolver := New(Config{
-				Model:            mg,
-				Datastore:        ds,
-				Cache:            storage.NewNoopCache(),
-				Planner:          planner.New(&planner.Config{}),
-				ConcurrencyLimit: 10,
+				Model:                   mg,
+				Datastore:               sqlCapableReader{ds},
+				Cache:                   storage.NewNoopCache(),
+				Planner:                 newDefaultPlanner(gomock.NewController(t)),
+				ConcurrencyLimit:        10,
+				SQLOptimizationsEnabled: true,
 			})
 
 			req, err := NewRequest(RequestParams{
@@ -7779,6 +7949,138 @@ func TestCheck_LogicalDirectGroupingOperand(t *testing.T) {
 			res, err := resolver.ResolveCheck(context.Background(), req)
 			require.NoError(t, err, "ResolveCheck must not fail for a valid model/tuple")
 			require.True(t, res.GetAllowed())
+		})
+	}
+}
+
+// TestCheck_WeightOneGroupIsPlannedOnce asserts that once a weight-1 group is planned, nested
+// weight-1 operators inside it (e.g. the `and` in `([user] and rel2) or rel3`) are not planned
+// again, while a weight > 1 sibling (`viewer from parent`) still plans its own subproblem.
+func TestCheck_WeightOneGroupIsPlannedOnce(t *testing.T) {
+	tests := []struct {
+		name string
+		dsl  string
+		// tuples grant access only through the last evaluated branch, so no branch is short-circuited.
+		tuples   []*openfgav1.TupleKey
+		expected bool
+		// plannedNodes are the node IDs whose group must be planned exactly once; no other node is planned.
+		plannedNodes []string
+	}{
+		{
+			name: "nested_intersection_inside_weight_one_union",
+			dsl: `
+				model
+				  schema 1.1
+				type user
+				type document
+				  relations
+				    define rel2: [user]
+				    define rel3: [user]
+				    define rel1: ([user] and rel2) or rel3`,
+			tuples: []*openfgav1.TupleKey{
+				tuple.NewTupleKey("document:1", "rel1", "user:maria"),
+				tuple.NewTupleKey("document:1", "rel2", "user:maria"),
+			},
+			expected:     true,
+			plannedNodes: []string{"document#rel1"},
+		},
+		{
+			name: "nested_exclusion_inside_weight_one_union",
+			dsl: `
+				model
+				  schema 1.1
+				type user
+				type document
+				  relations
+				    define rel2: [user]
+				    define rel3: [user]
+				    define rel1: ([user] but not rel2) or rel3`,
+			tuples: []*openfgav1.TupleKey{
+				tuple.NewTupleKey("document:1", "rel1", "user:maria"),
+			},
+			expected:     true,
+			plannedNodes: []string{"document#rel1"},
+		},
+		{
+			name: "nested_intersection_with_weight_two_sibling",
+			dsl: `
+				model
+				  schema 1.1
+				type user
+				type folder
+				  relations
+				    define editor: [user]
+				    define viewer: [user] or editor
+				type document
+				  relations
+				    define parent: [folder]
+				    define rel2: [user]
+				    define rel3: [user]
+				    define rel1: ([user] and rel2) or rel3 or viewer from parent`,
+			tuples: []*openfgav1.TupleKey{
+				// the intersection is evaluated (rel1 direct) but false (no rel2)
+				tuple.NewTupleKey("document:1", "rel1", "user:maria"),
+				tuple.NewTupleKey("document:1", "parent", "folder:1"),
+				tuple.NewTupleKey("folder:1", "editor", "user:maria"),
+			},
+			expected:     true,
+			plannedNodes: []string{"document#rel1", "folder#viewer"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			mg, err := modelgraph.New(testutils.MustTransformDSLToProtoWithID(tt.dsl))
+			require.NoError(t, err)
+
+			ds := memory.New()
+			storeID := ulid.Make().String()
+			require.NoError(t, ds.Write(context.Background(), storeID, nil, tt.tuples))
+
+			selector := mocks.NewMockSelector(ctrl)
+			selector.EXPECT().Select(gomock.Any()).Return(DefaultPlan).AnyTimes()
+			selector.EXPECT().UpdateStats(gomock.Any(), gomock.Any()).AnyTimes()
+
+			var mu sync.Mutex
+			nodePlanKeys := map[string]int{}
+			manager := mocks.NewMockManager(ctrl)
+			manager.EXPECT().GetPlanSelector(gomock.Any()).DoAndReturn(func(k keys.Key) planner.Selector {
+				if strings.Contains(string(k.Bytes()), "NODE") {
+					mu.Lock()
+					nodePlanKeys[k.String()]++
+					mu.Unlock()
+				}
+				return selector
+			}).AnyTimes()
+
+			resolver := New(Config{
+				Model:                   mg,
+				Datastore:               sqlCapableReader{ds},
+				Cache:                   storage.NewNoopCache(),
+				Planner:                 manager,
+				ConcurrencyLimit:        10,
+				SQLOptimizationsEnabled: true,
+			})
+
+			req, err := NewRequest(RequestParams{
+				StoreID:  storeID,
+				Model:    mg,
+				TupleKey: tuple.NewTupleKey("document:1", "rel1", "user:maria"),
+			})
+			require.NoError(t, err)
+
+			res, err := resolver.ResolveCheck(context.Background(), req)
+			require.NoError(t, err)
+			require.Equal(t, tt.expected, res.GetAllowed())
+
+			expectedKeys := map[string]int{}
+			for _, id := range tt.plannedNodes {
+				node, ok := mg.GetNodeByID(id)
+				require.True(t, ok, id)
+				expectedKeys[createNodePlanKey(req, node).String()] = 1
+			}
+			require.Equal(t, expectedKeys, nodePlanKeys)
 		})
 	}
 }

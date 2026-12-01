@@ -34,16 +34,8 @@ func NewSQL(model *modelgraph.AuthorizationModelGraph, datastore storage.Relatio
 	}
 }
 
-func (s *SQLStrategy) Union(ctx context.Context, req *Request, edge *LogicalEdge) (*Response, error) {
-	return s.weight1(ctx, req, s.datastore.Resolver(req.GetConsistency()), edge.Edges, graph.UnionOperator)
-}
-
-func (s *SQLStrategy) Intersection(ctx context.Context, req *Request, edge *LogicalEdge) (*Response, error) {
-	return s.weight1(ctx, req, s.datastore.Resolver(req.GetConsistency()), edge.Edges, graph.IntersectionOperator)
-}
-
-func (s *SQLStrategy) Exclusion(ctx context.Context, req *Request, edge *LogicalEdge) (*Response, error) {
-	return s.weight1(ctx, req, s.datastore.Resolver(req.GetConsistency()), edge.Edges, graph.ExclusionOperator)
+func (s *SQLStrategy) ExecuteOperator(ctx context.Context, req *Request, edge *LogicalEdge) (*Response, error) {
+	return s.weight1(ctx, req, s.datastore.Resolver(req.GetConsistency()), edge.Edges, edge.Operator)
 }
 
 // branchState is a branch's value: decided without a read (branchTrue/branchFalse), or pending
@@ -142,6 +134,7 @@ func (s *SQLStrategy) weight1(ctx context.Context, req *Request, resolver adapte
 	sub := ast.Subproblem{
 		ObjectType:     w.objectType,
 		ObjectRelation: req.GetTupleKey().GetRelation(),
+		HasConditions:  w.conditioned,
 		Rewrite:        flatten(res.node),
 	}
 	allowed, rows, err := resolver.Resolve(ctx, req.GetStoreID(), sub, w.subjID, w.objectID)
