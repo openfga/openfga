@@ -3,6 +3,7 @@ package check
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -436,7 +437,7 @@ func TestGatherLogicalEdges(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, edges, tt.numEdges)
 
-			require.ElementsMatch(t, tt.expected, describe(t, resolver.GatherLogicalEdges(req, node, edges)))
+			require.ElementsMatch(t, tt.expected, describe(t, resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, edges)))
 		})
 	}
 
@@ -465,7 +466,81 @@ func TestGatherLogicalEdges(t *testing.T) {
 		node, ok := mg.GetNodeByID("document#viewer")
 		require.True(t, ok)
 
-		require.Empty(t, resolver.GatherLogicalEdges(req, node, nil))
+		require.Empty(t, resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, nil))
+	})
+
+	t.Run("plan_decided_skips_grouping", func(t *testing.T) {
+		// inside a planned weight-1 group the nested operators must not be grouped (and planned) again
+		mg, err := modelgraph.New(testutils.MustTransformDSLToProtoWithID(`
+			model
+			  schema 1.1
+			type user
+			type group
+			  relations
+			    define member: [user]
+			type document
+			  relations
+			    define viewer: [user, user:*, group#member]`))
+		require.NoError(t, err)
+
+		node, ok := mg.GetNodeByID("document#viewer")
+		require.True(t, ok)
+
+		edges, err := mg.FlattenNode(node, "user", false, "")
+		require.NoError(t, err)
+		require.Len(t, edges, 3)
+
+		resolver := New(Config{Model: mg})
+		req, err := NewRequest(RequestParams{
+			StoreID:  ulid.Make().String(),
+			Model:    mg,
+			TupleKey: tuple.NewTupleKey("document:1", "viewer", "user:alice"),
+		})
+		require.NoError(t, err)
+
+		// control: without the mark the weight-1 edges are grouped
+		require.Len(t, resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, edges), 2)
+
+		logicalEdges := resolver.GatherLogicalEdges(withWeightOnePlanDecided(context.Background(), req), req, node, authzGraph.UnionOperator, edges)
+		require.Len(t, logicalEdges, len(edges))
+		for i, le := range logicalEdges {
+			require.Nil(t, le.Node)
+			require.Equal(t, []*authzGraph.WeightedAuthorizationModelEdge{edges[i]}, le.Edges)
+		}
+	})
+
+	t.Run("plan_decided_only_applies_to_the_same_request", func(t *testing.T) {
+		// A dispatched subproblem (e.g. the TTU in `... or viewer from parent`) gets its own *Request,
+		// so a context marked for the parent request must not stop it from grouping (and planning).
+		mg, err := modelgraph.New(testutils.MustTransformDSLToProtoWithID(`
+			model
+			  schema 1.1
+			type user
+			type document
+			  relations
+			    define editor: [user]
+			    define viewer: [user] or editor`))
+		require.NoError(t, err)
+
+		node, ok := mg.GetNodeByID("document#viewer")
+		require.True(t, ok)
+		edges, err := mg.FlattenNode(node, "user", false, "")
+		require.NoError(t, err)
+		require.Len(t, edges, 2)
+
+		resolver := New(Config{Model: mg})
+		req, err := NewRequest(RequestParams{
+			StoreID:  ulid.Make().String(),
+			Model:    mg,
+			TupleKey: tuple.NewTupleKey("document:1", "viewer", "user:alice"),
+		})
+		require.NoError(t, err)
+		childReq := req.cloneWithTupleKey(tuple.NewTupleKey("document:2", "viewer", "user:alice"))
+
+		ctx := withWeightOnePlanDecided(context.Background(), req)
+
+		require.Equal(t, []string{"single:user", "single:user"}, describe(t, resolver.GatherLogicalEdges(ctx, req, node, authzGraph.UnionOperator, edges)))
+		require.Equal(t, []string{"group:[user,user]"}, describe(t, resolver.GatherLogicalEdges(ctx, childReq, node, authzGraph.UnionOperator, edges)))
 	})
 
 	t.Run("recursive_flatten_groups_same_weight_one_edges", func(t *testing.T) {
@@ -506,6 +581,13 @@ func TestGatherLogicalEdges(t *testing.T) {
 
 				resolver := New(Config{Model: mg})
 
+				req, err := NewRequest(RequestParams{
+					StoreID:  ulid.Make().String(),
+					Model:    mg,
+					TupleKey: tuple.NewTupleKey("document:1", "viewer", "user:alice"),
+				})
+				require.NoError(t, err)
+
 				node, ok := mg.GetNodeByID("document#viewer")
 				require.True(t, ok)
 
@@ -519,8 +601,8 @@ func TestGatherLogicalEdges(t *testing.T) {
 				nonRecursiveEdges, err := mg.FlattenNode(recursiveEdge.GetTo(), "user", false, recursiveEdge.GetRecursiveRelation())
 				require.NoError(t, err)
 
-				fullWeightOne, _ := resolver.SplitWeightOne("user", fullEdges...)
-				nonRecursiveWeightOne, _ := resolver.SplitWeightOne("user", nonRecursiveEdges...)
+				fullWeightOne, _ := resolver.SplitWeightOne(context.Background(), req, node, fullEdges)
+				nonRecursiveWeightOne, _ := resolver.SplitWeightOne(context.Background(), req, recursiveEdge.GetTo(), nonRecursiveEdges)
 				require.GreaterOrEqual(t, len(fullWeightOne), 2)
 				require.ElementsMatch(t, fullWeightOne, nonRecursiveWeightOne)
 			})
@@ -580,7 +662,7 @@ func TestResolveUnionEdges(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, ok)
 
-		logicalEdges := resolver.GatherLogicalEdges(req, node, edges)
+		logicalEdges := resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, edges)
 
 		res, err := resolver.ResolveUnionEdges(context.Background(), req, logicalEdges, nil)
 		require.NoError(t, err)
@@ -633,7 +715,7 @@ func TestResolveUnionEdges(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, ok)
 
-		logicalEdges := resolver.GatherLogicalEdges(req, node, edges)
+		logicalEdges := resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, edges)
 
 		res, err := resolver.ResolveUnionEdges(context.Background(), req, logicalEdges, nil)
 		require.NoError(t, err)
@@ -686,7 +768,7 @@ func TestResolveUnionEdges(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, ok)
 
-		logicalEdges := resolver.GatherLogicalEdges(req, node, edges)
+		logicalEdges := resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, edges)
 
 		res, err := resolver.ResolveUnionEdges(context.Background(), req, logicalEdges, nil)
 		require.Error(t, err)
@@ -750,7 +832,7 @@ func TestResolveUnionEdges(t *testing.T) {
 			ConcurrencyLimit: 10,
 		})
 
-		logicalEdges := resolver.GatherLogicalEdges(req, node, edges)
+		logicalEdges := resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, edges)
 
 		res, err := resolver.ResolveUnionEdges(ctx, req, logicalEdges, nil)
 		require.Error(t, err)
@@ -904,7 +986,7 @@ func TestResolveUnionEdges(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, edges, 1)
 
-		logicalEdges := resolver.GatherLogicalEdges(req, node, edges)
+		logicalEdges := resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, edges)
 
 		res, err := resolver.ResolveUnionEdges(context.Background(), req, logicalEdges, nil)
 		require.NoError(t, err)
@@ -953,7 +1035,7 @@ func TestResolveUnionEdges(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, edges)
 
-		logicalEdges := resolver.GatherLogicalEdges(req, node, edges)
+		logicalEdges := resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, edges)
 
 		res, err := resolver.ResolveUnionEdges(context.Background(), req, logicalEdges, nil)
 		require.NoError(t, err)
@@ -1018,7 +1100,7 @@ func TestResolveUnionEdges(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 
-		logicalEdges := resolver.GatherLogicalEdges(req, node, edges)
+		logicalEdges := resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, edges)
 
 		_, err = resolver.ResolveUnionEdges(ctx, req, logicalEdges, nil)
 		require.ErrorIs(t, err, context.Canceled)
@@ -1572,7 +1654,7 @@ func TestResolveIntersection(t *testing.T) {
 
 				edges, ok := mg.GetEdgesFromNode(node)
 				require.True(t, ok)
-				logicalEdges := resolver.GatherLogicalEdges(req, node, edges)
+				logicalEdges := resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.IntersectionOperator, edges)
 				require.Len(t, logicalEdges, 2)
 				require.NotNil(t, logicalEdges[0].Node)
 				require.Len(t, logicalEdges[0].Edges, 2)
@@ -2230,7 +2312,7 @@ func TestResolveExclusion(t *testing.T) {
 
 				mockGroupStrategy := NewMockGroupStrategy(ctrl)
 				mockGroupStrategy.EXPECT().
-					Exclusion(gomock.Any(), gomock.Any(), &LogicalEdge{Node: exclusionNode, Edges: exclusionEdges}).
+					ExecuteOperator(gomock.Any(), gomock.Any(), &LogicalEdge{Node: exclusionNode, Operator: authzGraph.ExclusionOperator, Edges: exclusionEdges}).
 					Return(tt.res, tt.err).Times(1)
 
 				resolver := New(Config{
@@ -7661,6 +7743,161 @@ func TestCheck_LogicalDirectGroupingOperand(t *testing.T) {
 			res, err := resolver.ResolveCheck(context.Background(), req)
 			require.NoError(t, err, "ResolveCheck must not fail for a valid model/tuple")
 			require.True(t, res.GetAllowed())
+		})
+	}
+}
+
+// spyGroupStrategy records the operator and size of every group handed to it, then delegates.
+type spyGroupStrategy struct {
+	inner GroupStrategy
+	mu    sync.Mutex
+	calls []string
+}
+
+func (s *spyGroupStrategy) ExecuteOperator(ctx context.Context, req *Request, edge *LogicalEdge) (*Response, error) {
+	s.mu.Lock()
+	s.calls = append(s.calls, fmt.Sprintf("%s/%d", edge.Operator, len(edge.Edges)))
+	s.mu.Unlock()
+	return s.inner.ExecuteOperator(ctx, req, edge)
+}
+
+// TestCheck_WeightOneGroupsHandedToStrategy asserts which groups reach the GroupStrategy, in the
+// form "<operator>/<number of edges>". Once a weight-1 group is handed to a strategy, operators
+// nested inside it are resolved as single edges and are not handed to a strategy again, while a
+// dispatched subproblem (viewer from parent) still builds its own group.
+func TestCheck_WeightOneGroupsHandedToStrategy(t *testing.T) {
+	tests := []struct {
+		name     string
+		dsl      string
+		tuples   []*openfgav1.TupleKey
+		expected bool
+		groups   []string
+	}{
+		{
+			// both operands are weight-1: the strategy receives the intersection itself
+			name: "weight_one_intersection",
+			dsl: `
+				model
+				  schema 1.1
+				type user
+				type document
+				  relations
+				    define rel2: [user]
+				    define rel3: [user]
+				    define rel1: rel2 and rel3`,
+			tuples: []*openfgav1.TupleKey{
+				tuple.NewTupleKey("document:1", "rel2", "user:maria"),
+				tuple.NewTupleKey("document:1", "rel3", "user:maria"),
+			},
+			expected: true,
+			groups:   []string{"intersection/2"},
+		},
+		{
+			name: "nested_intersection_inside_weight_one_union",
+			dsl: `
+				model
+				  schema 1.1
+				type user
+				type document
+				  relations
+				    define rel2: [user]
+				    define rel3: [user]
+				    define rel1: ([user] and rel2) or rel3`,
+			tuples: []*openfgav1.TupleKey{
+				tuple.NewTupleKey("document:1", "rel1", "user:maria"),
+				tuple.NewTupleKey("document:1", "rel2", "user:maria"),
+			},
+			expected: true,
+			groups:   []string{"union/2"},
+		},
+		{
+			name: "nested_exclusion_inside_weight_one_union",
+			dsl: `
+				model
+				  schema 1.1
+				type user
+				type document
+				  relations
+				    define rel2: [user]
+				    define rel3: [user]
+				    define rel1: ([user] but not rel2) or rel3`,
+			tuples: []*openfgav1.TupleKey{
+				tuple.NewTupleKey("document:1", "rel1", "user:maria"),
+			},
+			expected: true,
+			groups:   []string{"union/2"},
+		},
+		{
+			// the nested intersection is evaluated (and false), so the answer comes from the TTU
+			name: "weight_two_sibling_builds_its_own_group",
+			dsl: `
+				model
+				  schema 1.1
+				type user
+				type folder
+				  relations
+				    define editor: [user]
+				    define viewer: [user] or editor
+				type document
+				  relations
+				    define parent: [folder]
+				    define rel2: [user]
+				    define rel3: [user]
+				    define rel1: ([user] and rel2) or rel3 or viewer from parent`,
+			tuples: []*openfgav1.TupleKey{
+				tuple.NewTupleKey("document:1", "rel1", "user:maria"),
+				tuple.NewTupleKey("document:1", "parent", "folder:1"),
+				tuple.NewTupleKey("folder:1", "editor", "user:maria"),
+			},
+			expected: true,
+			groups:   []string{"union/2", "union/2"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mg, err := modelgraph.New(testutils.MustTransformDSLToProtoWithID(tt.dsl))
+			require.NoError(t, err)
+
+			ds := memory.New()
+			storeID := ulid.Make().String()
+			require.NoError(t, ds.Write(context.Background(), storeID, nil, tt.tuples))
+
+			// edge strategies always run the default plan, so a userset/TTU dispatches its subproblem
+			// back through ResolveUnion instead of the weight2 bottom-up strategy.
+			ctrl := gomock.NewController(t)
+			selector := mocks.NewMockSelector(ctrl)
+			selector.EXPECT().Select(gomock.Any()).DoAndReturn(func(candidates map[string]*planner.PlanConfig) *planner.PlanConfig {
+				return candidates[DefaultStrategyName]
+			}).AnyTimes()
+			selector.EXPECT().UpdateStats(gomock.Any(), gomock.Any()).AnyTimes()
+			mockPlanner := mocks.NewMockManager(ctrl)
+			mockPlanner.EXPECT().GetPlanSelector(gomock.Any()).Return(selector).AnyTimes()
+
+			resolver := New(Config{
+				Model:            mg,
+				Datastore:        ds,
+				Cache:            storage.NewNoopCache(),
+				Planner:          mockPlanner,
+				ConcurrencyLimit: 10,
+			})
+			spy := &spyGroupStrategy{inner: resolver.groupStrategies[DefaultStrategyName]}
+			resolver.groupStrategies = map[string]GroupStrategy{DefaultStrategyName: spy}
+
+			req, err := NewRequest(RequestParams{
+				StoreID:  storeID,
+				Model:    mg,
+				TupleKey: tuple.NewTupleKey("document:1", "rel1", "user:maria"),
+			})
+			require.NoError(t, err)
+
+			res, err := resolver.ResolveCheck(context.Background(), req)
+			require.NoError(t, err)
+			require.Equal(t, tt.expected, res.GetAllowed())
+
+			spy.mu.Lock()
+			defer spy.mu.Unlock()
+			require.ElementsMatch(t, tt.groups, spy.calls)
 		})
 	}
 }
