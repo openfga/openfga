@@ -1133,9 +1133,9 @@ func (s *alwaysFalseNilErrStrategy) TTU(_ context.Context, _ *Request, _ *authzG
 	return &Response{Allowed: false}, nil
 }
 
-func TestResolveLogicalEdge_SQLOptimizationsFlag(t *testing.T) {
+func TestResolveLogicalEdge_WeightedOptimizationsFlag(t *testing.T) {
 	// group#member fans out into multiple weight-1 edges, so ResolveLogicalEdge routes it
-	// through a GroupStrategy (the SQL-gated path) rather than a single-edge resolution.
+	// through a GroupStrategy (the weighted-gated path) rather than a single-edge resolution.
 	model := testutils.MustTransformDSLToProtoWithID(`
 		model
 		  schema 1.1
@@ -1152,14 +1152,14 @@ func TestResolveLogicalEdge_SQLOptimizationsFlag(t *testing.T) {
 	node, ok := mg.GetNodeByID("group#member")
 	require.True(t, ok)
 
-	t.Run("flag_off_uses_default_and_skips_planner_and_sql", func(t *testing.T) {
+	t.Run("flag_off_uses_default_and_skips_planner_and_weighted", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
 
 		storeID := ulid.Make().String()
 
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		// A non-nil querier normally makes the SQL strategy eligible; the disabled flag must
+		// A non-nil querier normally makes the weighted strategy eligible; the disabled flag must
 		// still force the default strategy.
 		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(&fakeResolver{}).AnyTimes()
 
@@ -1167,21 +1167,21 @@ func TestResolveLogicalEdge_SQLOptimizationsFlag(t *testing.T) {
 		mockPlanner := mocks.NewMockManager(ctrl)
 
 		defaultStrategy := NewMockGroupStrategy(ctrl)
-		sqlStrategy := NewMockGroupStrategy(ctrl)
+		weightedStrategy := NewMockGroupStrategy(ctrl)
 
 		defaultStrategy.EXPECT().ExecuteOperator(gomock.Any(), gomock.Any(), gomock.Any()).Return(&Response{Allowed: true}, nil).Times(1)
 
 		resolver := New(Config{
-			Model:                   mg,
-			Datastore:               mockDatastore,
-			Cache:                   storage.NewNoopCache(),
-			Planner:                 mockPlanner,
-			ConcurrencyLimit:        10,
-			SQLOptimizationsEnabled: false,
+			Model:                        mg,
+			Datastore:                    mockDatastore,
+			Cache:                        storage.NewNoopCache(),
+			Planner:                      mockPlanner,
+			ConcurrencyLimit:             10,
+			WeightedOptimizationsEnabled: false,
 		})
 		resolver.groupStrategies = map[string]GroupStrategy{
-			DefaultStrategyName: defaultStrategy,
-			SQLStrategyName:     sqlStrategy,
+			DefaultStrategyName:  defaultStrategy,
+			WeightedStrategyName: weightedStrategy,
 		}
 
 		req, err := NewRequest(RequestParams{
@@ -1198,7 +1198,7 @@ func TestResolveLogicalEdge_SQLOptimizationsFlag(t *testing.T) {
 		require.True(t, res.GetAllowed())
 	})
 
-	t.Run("flag_on_offers_sql_candidate_to_planner", func(t *testing.T) {
+	t.Run("flag_on_offers_weighted_candidate_to_planner", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
 
@@ -1213,27 +1213,27 @@ func TestResolveLogicalEdge_SQLOptimizationsFlag(t *testing.T) {
 		mockPlanner.EXPECT().GetPlanSelector(gomock.Any()).Return(mockSelector).Times(1)
 		mockSelector.EXPECT().Select(gomock.Any()).DoAndReturn(func(candidates map[string]*planner.PlanConfig) *planner.PlanConfig {
 			require.Contains(t, candidates, DefaultStrategyName)
-			require.Contains(t, candidates, SQLStrategyName)
-			return SQLPlan
+			require.Contains(t, candidates, WeightedStrategyName)
+			return WeightedPlan
 		}).Times(1)
-		mockSelector.EXPECT().UpdateStats(SQLPlan, gomock.Any()).Times(1)
+		mockSelector.EXPECT().UpdateStats(WeightedPlan, gomock.Any()).Times(1)
 
 		defaultStrategy := NewMockGroupStrategy(ctrl)
-		sqlStrategy := NewMockGroupStrategy(ctrl)
+		weightedStrategy := NewMockGroupStrategy(ctrl)
 
-		sqlStrategy.EXPECT().ExecuteOperator(gomock.Any(), gomock.Any(), gomock.Any()).Return(&Response{Allowed: true}, nil).Times(1)
+		weightedStrategy.EXPECT().ExecuteOperator(gomock.Any(), gomock.Any(), gomock.Any()).Return(&Response{Allowed: true}, nil).Times(1)
 
 		resolver := New(Config{
-			Model:                   mg,
-			Datastore:               mockDatastore,
-			Cache:                   storage.NewNoopCache(),
-			Planner:                 mockPlanner,
-			ConcurrencyLimit:        10,
-			SQLOptimizationsEnabled: true,
+			Model:                        mg,
+			Datastore:                    mockDatastore,
+			Cache:                        storage.NewNoopCache(),
+			Planner:                      mockPlanner,
+			ConcurrencyLimit:             10,
+			WeightedOptimizationsEnabled: true,
 		})
 		resolver.groupStrategies = map[string]GroupStrategy{
-			DefaultStrategyName: defaultStrategy,
-			SQLStrategyName:     sqlStrategy,
+			DefaultStrategyName:  defaultStrategy,
+			WeightedStrategyName: weightedStrategy,
 		}
 
 		req, err := NewRequest(RequestParams{

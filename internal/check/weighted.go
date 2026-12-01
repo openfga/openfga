@@ -22,15 +22,15 @@ import (
 	"github.com/openfga/openfga/pkg/tuple"
 )
 
-var _ GroupStrategy = (*SQLStrategy)(nil)
+var _ GroupStrategy = (*WeightedStrategy)(nil)
 
-type SQLStrategy struct {
+type WeightedStrategy struct {
 	datastore storage.RelationshipTupleReader
 	model     *modelgraph.AuthorizationModelGraph
 }
 
-func NewSQL(model *modelgraph.AuthorizationModelGraph, datastore storage.RelationshipTupleReader) *SQLStrategy {
-	return &SQLStrategy{
+func NewWeighted(model *modelgraph.AuthorizationModelGraph, datastore storage.RelationshipTupleReader) *WeightedStrategy {
+	return &WeightedStrategy{
 		model:     model,
 		datastore: datastore,
 	}
@@ -38,7 +38,7 @@ func NewSQL(model *modelgraph.AuthorizationModelGraph, datastore storage.Relatio
 
 // ExecuteOperator resolves a weight-1 group by applying the group's Operator to its Edges in a
 // single resolver round-trip.
-func (s *SQLStrategy) ExecuteOperator(ctx context.Context, req *Request, edge *LogicalEdge) (*Response, error) {
+func (s *WeightedStrategy) ExecuteOperator(ctx context.Context, req *Request, edge *LogicalEdge) (*Response, error) {
 	switch edge.Operator {
 	case graph.UnionOperator, graph.IntersectionOperator, graph.ExclusionOperator:
 		return s.weight1(ctx, req, s.datastore.Resolver(req.GetConsistency()), edge.Edges, edge.Operator)
@@ -89,8 +89,8 @@ type leafEvaluator func(ctx context.Context, l leaf) (branchResult, error)
 
 // weight1 resolves a group of weight-1 edges in a single resolver round-trip. When conditions are
 // encountered, the candidate rows are gathered and conditions are evaluated in-app.
-func (s *SQLStrategy) weight1(ctx context.Context, req *Request, resolver adapter.Resolver, edges []*graph.WeightedAuthorizationModelEdge, operation string) (resp *Response, err error) {
-	ctx, span := tracer.Start(ctx, "sql.weight1", trace.WithAttributes(
+func (s *WeightedStrategy) weight1(ctx context.Context, req *Request, resolver adapter.Resolver, edges []*graph.WeightedAuthorizationModelEdge, operation string) (resp *Response, err error) {
+	ctx, span := tracer.Start(ctx, "weighted.weight1", trace.WithAttributes(
 		attribute.String("tuple_key", req.GetTupleString()),
 		attribute.String("operation", operation),
 		attribute.Bool("allowed", false),

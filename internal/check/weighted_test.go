@@ -67,7 +67,7 @@ func runWeight1(t *testing.T, g *modelgraph.AuthorizationModelGraph, r adapter.R
 		ContextualTuples: ctxTuples,
 	})
 	require.NoError(t, err)
-	res, err := NewSQL(g, nil).weight1(context.Background(), req, r, entryEdges(t, g, req, object, relation), graph.UnionOperator)
+	res, err := NewWeighted(g, nil).weight1(context.Background(), req, r, entryEdges(t, g, req, object, relation), graph.UnionOperator)
 	if err != nil {
 		return false, err
 	}
@@ -85,7 +85,7 @@ func directNodes(sub ast.Subproblem) []ast.RewriteNode {
 	return out
 }
 
-func TestSqlWeight1_UnconditionedReturnsResolverResult(t *testing.T) {
+func TestWeightedWeight1_UnconditionedReturnsResolverResult(t *testing.T) {
 	g := mustGraph(t, `
 		model
 			schema 1.1
@@ -111,9 +111,9 @@ func TestSqlWeight1_UnconditionedReturnsResolverResult(t *testing.T) {
 	})
 }
 
-// TestSqlWeight1_ContextualShortCircuitSkipsResolve pins that a contextual tuple deciding the check
+// TestWeightedWeight1_ContextualShortCircuitSkipsResolve pins that a contextual tuple deciding the check
 // short-circuits before any resolver round-trip.
-func TestSqlWeight1_ContextualShortCircuitSkipsResolve(t *testing.T) {
+func TestWeightedWeight1_ContextualShortCircuitSkipsResolve(t *testing.T) {
 	g := mustGraph(t, `
 		model
 			schema 1.1
@@ -130,9 +130,9 @@ func TestSqlWeight1_ContextualShortCircuitSkipsResolve(t *testing.T) {
 	require.Zero(t, f.calls, "resolver must not be called when a contextual tuple decides the check")
 }
 
-// TestSqlWeight1_SubproblemWildcardEncoding pins that [user, user:*] forwards sibling leaves whose
+// TestWeightedWeight1_SubproblemWildcardEncoding pins that [user, user:*] forwards sibling leaves whose
 // SubjectType encodes the wildcard.
-func TestSqlWeight1_SubproblemWildcardEncoding(t *testing.T) {
+func TestWeightedWeight1_SubproblemWildcardEncoding(t *testing.T) {
 	g := mustGraph(t, `
 		model
 			schema 1.1
@@ -154,9 +154,9 @@ func TestSqlWeight1_SubproblemWildcardEncoding(t *testing.T) {
 	require.ElementsMatch(t, []string{"user", "user:*"}, subjTypes)
 }
 
-// TestSqlWeight1_SubproblemConditionPerLeaf pins that a conditioned assignment forwards the
+// TestWeightedWeight1_SubproblemConditionPerLeaf pins that a conditioned assignment forwards the
 // condition name on its leaf and selects the conditioned (row-gathering) path.
-func TestSqlWeight1_SubproblemConditionPerLeaf(t *testing.T) {
+func TestWeightedWeight1_SubproblemConditionPerLeaf(t *testing.T) {
 	g := mustGraph(t, `
 		model
 			schema 1.1
@@ -177,8 +177,8 @@ func TestSqlWeight1_SubproblemConditionPerLeaf(t *testing.T) {
 	require.Equal(t, "cond", leaves[0].Condition)
 }
 
-// TestSqlWeight1_ResolverErrorPropagates pins that a resolver error surfaces unchanged.
-func TestSqlWeight1_ResolverErrorPropagates(t *testing.T) {
+// TestWeightedWeight1_ResolverErrorPropagates pins that a resolver error surfaces unchanged.
+func TestWeightedWeight1_ResolverErrorPropagates(t *testing.T) {
 	g := mustGraph(t, `
 		model
 			schema 1.1
@@ -280,7 +280,7 @@ func (e *sqliteEnv) run(t *testing.T, g *modelgraph.AuthorizationModelGraph, tup
 	req, err := NewRequest(params)
 	require.NoError(t, err)
 
-	s := NewSQL(g, e.ds)
+	s := NewWeighted(g, e.ds)
 	edges := entryEdges(t, g, req, object, relation)
 	res, err := s.weight1(ctx, req, e.ds.Resolver(req.GetConsistency()), edges, graph.UnionOperator)
 	require.NoError(t, err)
@@ -296,7 +296,7 @@ func mustGraph(t *testing.T, model string) *modelgraph.AuthorizationModelGraph {
 
 // --- unconditioned path ----------------------------------------------------
 
-func TestSQLWeight1Integration_Direct(t *testing.T) {
+func TestWeightedWeight1Integration_Direct(t *testing.T) {
 	e := setupSQLiteEnv(t)
 	g := mustGraph(t, `
 		model
@@ -323,7 +323,7 @@ func TestSQLWeight1Integration_Direct(t *testing.T) {
 	})
 }
 
-func TestSQLWeight1Integration_Union(t *testing.T) {
+func TestWeightedWeight1Integration_Union(t *testing.T) {
 	e := setupSQLiteEnv(t)
 	g := mustGraph(t, `
 		model
@@ -347,9 +347,9 @@ func TestSQLWeight1Integration_Union(t *testing.T) {
 	})
 }
 
-// TestSQLWeight1Integration_UnionOfIntersections pins that each intersection under a union still
+// TestWeightedWeight1Integration_UnionOfIntersections pins that each intersection under a union still
 // needs all of its relations, so one relation from each arm does not grant.
-func TestSQLWeight1Integration_UnionOfIntersections(t *testing.T) {
+func TestWeightedWeight1Integration_UnionOfIntersections(t *testing.T) {
 	e := setupSQLiteEnv(t)
 	g := mustGraph(t, `
 		model
@@ -381,7 +381,7 @@ func TestSQLWeight1Integration_UnionOfIntersections(t *testing.T) {
 	}
 }
 
-func TestSQLWeight1Integration_Intersection(t *testing.T) {
+func TestWeightedWeight1Integration_Intersection(t *testing.T) {
 	e := setupSQLiteEnv(t)
 	g := mustGraph(t, `
 		model
@@ -409,7 +409,7 @@ func TestSQLWeight1Integration_Intersection(t *testing.T) {
 	})
 }
 
-func TestSQLWeight1Integration_Exclusion(t *testing.T) {
+func TestWeightedWeight1Integration_Exclusion(t *testing.T) {
 	e := setupSQLiteEnv(t)
 	g := mustGraph(t, `
 		model
@@ -437,7 +437,7 @@ func TestSQLWeight1Integration_Exclusion(t *testing.T) {
 	})
 }
 
-func TestSQLWeight1Integration_Wildcard(t *testing.T) {
+func TestWeightedWeight1Integration_Wildcard(t *testing.T) {
 	e := setupSQLiteEnv(t)
 	g := mustGraph(t, `
 		model
@@ -468,9 +468,9 @@ func TestSQLWeight1Integration_Wildcard(t *testing.T) {
 	})
 }
 
-// TestSQLWeight1Integration_UsersetSubject pins that a userset request subject, whose direct edge
+// TestWeightedWeight1Integration_UsersetSubject pins that a userset request subject, whose direct edge
 // is weight-1 for its own user type, reads its stored tuple, whose user_type is 'userset'.
-func TestSQLWeight1Integration_UsersetSubject(t *testing.T) {
+func TestWeightedWeight1Integration_UsersetSubject(t *testing.T) {
 	e := setupSQLiteEnv(t)
 	g := mustGraph(t, `
 		model
@@ -492,9 +492,9 @@ func TestSQLWeight1Integration_UsersetSubject(t *testing.T) {
 	})
 }
 
-// TestSQLWeight1Integration_NestedTree pins that the single unconditioned query's HAVING tree
+// TestWeightedWeight1Integration_NestedTree pins that the single unconditioned query's HAVING tree
 // evaluates a deeply nested boolean model correctly.
-func TestSQLWeight1Integration_NestedTree(t *testing.T) {
+func TestWeightedWeight1Integration_NestedTree(t *testing.T) {
 	e := setupSQLiteEnv(t)
 	g := mustGraph(t, `
 		model
@@ -558,7 +558,7 @@ func TestSQLWeight1Integration_NestedTree(t *testing.T) {
 
 // --- conditioned path ------------------------------------------------------
 
-func TestSQLWeight1Integration_Conditioned(t *testing.T) {
+func TestWeightedWeight1Integration_Conditioned(t *testing.T) {
 	e := setupSQLiteEnv(t)
 	g := mustGraph(t, `
 		model
@@ -582,9 +582,9 @@ func TestSQLWeight1Integration_Conditioned(t *testing.T) {
 	})
 }
 
-// TestSQLWeight1Integration_ConditionedExclusion drives the conditioned path through an exclusion
+// TestWeightedWeight1Integration_ConditionedExclusion drives the conditioned path through an exclusion
 // with a conditioned base and an unconditioned subtract.
-func TestSQLWeight1Integration_ConditionedExclusion(t *testing.T) {
+func TestWeightedWeight1Integration_ConditionedExclusion(t *testing.T) {
 	e := setupSQLiteEnv(t)
 	g := mustGraph(t, `
 		model
@@ -610,10 +610,10 @@ func TestSQLWeight1Integration_ConditionedExclusion(t *testing.T) {
 	})
 }
 
-// TestSQLWeight1Integration_StaleConditionOnPlainRelation pins that a conditioned tuple stored
+// TestWeightedWeight1Integration_StaleConditionOnPlainRelation pins that a conditioned tuple stored
 // (directly, bypassing model validation) against a plain [user] relation does not satisfy the
 // unconditioned plan, whose count atoms match only unconditioned rows.
-func TestSQLWeight1Integration_StaleConditionOnPlainRelation(t *testing.T) {
+func TestWeightedWeight1Integration_StaleConditionOnPlainRelation(t *testing.T) {
 	e := setupSQLiteEnv(t)
 	g := mustGraph(t, `
 		model
@@ -628,10 +628,10 @@ func TestSQLWeight1Integration_StaleConditionOnPlainRelation(t *testing.T) {
 	require.False(t, e.run(t, g, []*openfgav1.TupleKey{stale}, "document:1", "viewer", "user:alice", nil))
 }
 
-// TestSQLWeight1Integration_StaleWildcardOnDirectLeaf pins that a wildcard tuple stored (directly,
+// TestWeightedWeight1Integration_StaleWildcardOnDirectLeaf pins that a wildcard tuple stored (directly,
 // bypassing model validation) against a relation the model types as plain [user] does not satisfy
 // that relation's direct leaf, even though another leaf's wildcard widens the shared WHERE to '*'.
-func TestSQLWeight1Integration_StaleWildcardOnDirectLeaf(t *testing.T) {
+func TestWeightedWeight1Integration_StaleWildcardOnDirectLeaf(t *testing.T) {
 	e := setupSQLiteEnv(t)
 	tests := []struct {
 		name, viewer string
@@ -678,10 +678,10 @@ func TestSQLWeight1Integration_StaleWildcardOnDirectLeaf(t *testing.T) {
 	}
 }
 
-// TestSQLWeight1Integration_ConditionedFiltersUnknownCondition pins that the conditioned filter
+// TestWeightedWeight1Integration_ConditionedFiltersUnknownCondition pins that the conditioned filter
 // excludes a tuple carrying a condition the edge does not admit, while a tuple with the admitted
 // condition still grants (so the filter does not over-narrow).
-func TestSQLWeight1Integration_ConditionedFiltersUnknownCondition(t *testing.T) {
+func TestWeightedWeight1Integration_ConditionedFiltersUnknownCondition(t *testing.T) {
 	e := setupSQLiteEnv(t)
 	g := mustGraph(t, `
 		model
@@ -703,10 +703,10 @@ func TestSQLWeight1Integration_ConditionedFiltersUnknownCondition(t *testing.T) 
 	})
 }
 
-// TestSQLWeight1Integration_ConditionedPairsConditionsPerRelation pins per-relation condition
+// TestWeightedWeight1Integration_ConditionedPairsConditionsPerRelation pins per-relation condition
 // pairing: a rel1 tuple carrying rel2's condB and an unconditioned rel2 tuple are each excluded,
 // while correctly-paired tuples grant.
-func TestSQLWeight1Integration_ConditionedPairsConditionsPerRelation(t *testing.T) {
+func TestWeightedWeight1Integration_ConditionedPairsConditionsPerRelation(t *testing.T) {
 	e := setupSQLiteEnv(t)
 	g := mustGraph(t, `
 		model
@@ -744,7 +744,7 @@ func TestSQLWeight1Integration_ConditionedPairsConditionsPerRelation(t *testing.
 
 // --- contextual-tuple short-circuit ----------------------------------------
 
-func TestSQLWeight1Integration_ContextualShortCircuit(t *testing.T) {
+func TestWeightedWeight1Integration_ContextualShortCircuit(t *testing.T) {
 	e := setupSQLiteEnv(t)
 	g := mustGraph(t, `
 		model
@@ -761,31 +761,31 @@ func TestSQLWeight1Integration_ContextualShortCircuit(t *testing.T) {
 }
 
 // =============================================================================
-// Resolver integration tests: ResolveCheck against a real sqlite datastore with SQLStrategy
+// Resolver integration tests: ResolveCheck against a real sqlite datastore with WeightedStrategy
 // forced for every GroupEdge, cross-checked against DefaultStrategy. These verify that the
 // GroupEdges built by GatherLogicalEdges reach weight1 intact when mixed with weight-2+ edges
 // or nested under intersections and exclusions.
 // =============================================================================
 
-// forceSQLPlanner selects SQLPlan whenever it is a candidate and otherwise delegates, so edge
+// forceWeightedPlanner selects WeightedPlan whenever it is a candidate and otherwise delegates, so edge
 // strategies keep their usual selection.
-type forceSQLPlanner struct {
+type forceWeightedPlanner struct {
 	planner.Manager
-	sqlSelections atomic.Int64
+	weightedSelections atomic.Int64
 }
 
-func (p *forceSQLPlanner) GetPlanSelector(key keys.Key) planner.Selector {
-	return &forceSQLSelector{Selector: p.Manager.GetPlanSelector(key), p: p}
+func (p *forceWeightedPlanner) GetPlanSelector(key keys.Key) planner.Selector {
+	return &forceWeightedSelector{Selector: p.Manager.GetPlanSelector(key), p: p}
 }
 
-type forceSQLSelector struct {
+type forceWeightedSelector struct {
 	planner.Selector
-	p *forceSQLPlanner
+	p *forceWeightedPlanner
 }
 
-func (s *forceSQLSelector) Select(candidates map[string]*planner.PlanConfig) *planner.PlanConfig {
-	if plan, ok := candidates[SQLStrategyName]; ok {
-		s.p.sqlSelections.Add(1)
+func (s *forceWeightedSelector) Select(candidates map[string]*planner.PlanConfig) *planner.PlanConfig {
+	if plan, ok := candidates[WeightedStrategyName]; ok {
+		s.p.weightedSelections.Add(1)
 		return plan
 	}
 	return s.Selector.Select(candidates)
@@ -794,25 +794,25 @@ func (s *forceSQLSelector) Select(candidates map[string]*planner.PlanConfig) *pl
 type resolveEnv struct {
 	*sqliteEnv
 	base   *planner.Planner
-	forced *forceSQLPlanner
+	forced *forceWeightedPlanner
 }
 
-// setupResolveEnv fails the test at cleanup if SQLStrategy was never selected. The check is
+// setupResolveEnv fails the test at cleanup if WeightedStrategy was never selected. The check is
 // per test rather than per resolve because a union may short-circuit before its GroupEdge is
 // dispatched; denied cases always evaluate it.
 func setupResolveEnv(t *testing.T) *resolveEnv {
 	t.Helper()
 	base := planner.New(&planner.Config{})
-	e := &resolveEnv{sqliteEnv: setupSQLiteEnv(t), base: base, forced: &forceSQLPlanner{Manager: base}}
+	e := &resolveEnv{sqliteEnv: setupSQLiteEnv(t), base: base, forced: &forceWeightedPlanner{Manager: base}}
 	t.Cleanup(func() {
 		base.Stop()
-		require.Positive(t, e.forced.sqlSelections.Load(), "SQLStrategy was never selected")
+		require.Positive(t, e.forced.weightedSelections.Load(), "WeightedStrategy was never selected")
 	})
 	return e
 }
 
 // resolve seeds tuples under a fresh store id and runs ResolveCheck for object#relation@user
-// with SQLStrategy forced and with SQL optimizations off, requires the two to agree, and
+// with WeightedStrategy forced and with weighted optimizations off, requires the two to agree, and
 // returns the decision.
 func (e *resolveEnv) resolve(t *testing.T, g *modelgraph.AuthorizationModelGraph, tuples []*openfgav1.TupleKey, object, relation, user string, reqCtx map[string]any, ctxTuples ...*openfgav1.TupleKey) bool {
 	t.Helper()
@@ -831,7 +831,7 @@ func (e *resolveEnv) tryResolve(t *testing.T, g *modelgraph.AuthorizationModelGr
 		require.NoError(t, e.ds.Write(ctx, store, nil, tuples))
 	}
 
-	resolveWith := func(p planner.Manager, sqlEnabled bool) (bool, error) {
+	resolveWith := func(p planner.Manager, weightedEnabled bool) (bool, error) {
 		params := RequestParams{
 			StoreID:          store,
 			Model:            g,
@@ -845,23 +845,23 @@ func (e *resolveEnv) tryResolve(t *testing.T, g *modelgraph.AuthorizationModelGr
 		require.NoError(t, err)
 
 		res, err := New(Config{
-			Model:                   g,
-			Datastore:               e.ds,
-			Planner:                 p,
-			ConcurrencyLimit:        10,
-			SQLOptimizationsEnabled: sqlEnabled,
+			Model:                        g,
+			Datastore:                    e.ds,
+			Planner:                      p,
+			ConcurrencyLimit:             10,
+			WeightedOptimizationsEnabled: weightedEnabled,
 		}).ResolveCheck(ctx, req)
 		return res.GetAllowed(), err
 	}
 
 	allowed, err := resolveWith(e.forced, true)
 	baseAllowed, baseErr := resolveWith(e.base, false)
-	require.Equal(t, baseErr, err, "SQLStrategy disagrees with DefaultStrategy")
-	require.Equal(t, baseAllowed, allowed, "SQLStrategy disagrees with DefaultStrategy")
+	require.Equal(t, baseErr, err, "WeightedStrategy disagrees with DefaultStrategy")
+	require.Equal(t, baseAllowed, allowed, "WeightedStrategy disagrees with DefaultStrategy")
 	return allowed, err
 }
 
-func TestSQLResolverIntegration_UnionGroupWithTTU(t *testing.T) {
+func TestWeightedResolverIntegration_UnionGroupWithTTU(t *testing.T) {
 	e := setupResolveEnv(t)
 	g := mustGraph(t, `
 		model
@@ -904,7 +904,7 @@ func TestSQLResolverIntegration_UnionGroupWithTTU(t *testing.T) {
 	})
 }
 
-func TestSQLResolverIntegration_UnionGroupWithUserset(t *testing.T) {
+func TestWeightedResolverIntegration_UnionGroupWithUserset(t *testing.T) {
 	e := setupResolveEnv(t)
 	g := mustGraph(t, `
 		model
@@ -939,7 +939,7 @@ func TestSQLResolverIntegration_UnionGroupWithUserset(t *testing.T) {
 	})
 }
 
-func TestSQLResolverIntegration_IntersectionGroupWithTTU(t *testing.T) {
+func TestWeightedResolverIntegration_IntersectionGroupWithTTU(t *testing.T) {
 	e := setupResolveEnv(t)
 	g := mustGraph(t, `
 		model
@@ -982,7 +982,7 @@ func TestSQLResolverIntegration_IntersectionGroupWithTTU(t *testing.T) {
 	})
 }
 
-func TestSQLResolverIntegration_ExclusionGroupBase(t *testing.T) {
+func TestWeightedResolverIntegration_ExclusionGroupBase(t *testing.T) {
 	e := setupResolveEnv(t)
 	g := mustGraph(t, `
 		model
@@ -1018,9 +1018,9 @@ func TestSQLResolverIntegration_ExclusionGroupBase(t *testing.T) {
 	})
 }
 
-// TestSQLResolverIntegration_ExclusionGroupSubtract pins that a weight-1 group in the subtract
+// TestWeightedResolverIntegration_ExclusionGroupSubtract pins that a weight-1 group in the subtract
 // position stays the subtract even though the base is heavier.
-func TestSQLResolverIntegration_ExclusionGroupSubtract(t *testing.T) {
+func TestWeightedResolverIntegration_ExclusionGroupSubtract(t *testing.T) {
 	e := setupResolveEnv(t)
 	g := mustGraph(t, `
 		model
@@ -1058,9 +1058,9 @@ func TestSQLResolverIntegration_ExclusionGroupSubtract(t *testing.T) {
 	})
 }
 
-// TestSQLResolverIntegration_ExclusionGroupInUnion covers an all-weight-1 exclusion, resolved as
+// TestWeightedResolverIntegration_ExclusionGroupInUnion covers an all-weight-1 exclusion, resolved as
 // GroupEdge{base, subtract}, alongside a TTU in a union.
-func TestSQLResolverIntegration_ExclusionGroupInUnion(t *testing.T) {
+func TestWeightedResolverIntegration_ExclusionGroupInUnion(t *testing.T) {
 	e := setupResolveEnv(t)
 	g := mustGraph(t, `
 		model
@@ -1095,9 +1095,9 @@ func TestSQLResolverIntegration_ExclusionGroupInUnion(t *testing.T) {
 	})
 }
 
-// TestSQLResolverIntegration_ExclusionUsersetUnreachableSubtract cross-checks a userset subject that
+// TestWeightedResolverIntegration_ExclusionUsersetUnreachableSubtract cross-checks a userset subject that
 // a nested exclusion's subtract arm can't reach.
-func TestSQLResolverIntegration_ExclusionUsersetUnreachableSubtract(t *testing.T) {
+func TestWeightedResolverIntegration_ExclusionUsersetUnreachableSubtract(t *testing.T) {
 	e := setupResolveEnv(t)
 	g := mustGraph(t, `
 		model
@@ -1131,7 +1131,7 @@ func TestSQLResolverIntegration_ExclusionUsersetUnreachableSubtract(t *testing.T
 	})
 }
 
-func TestSQLResolverIntegration_ConditionedGroupWithTTU(t *testing.T) {
+func TestWeightedResolverIntegration_ConditionedGroupWithTTU(t *testing.T) {
 	e := setupResolveEnv(t)
 	g := mustGraph(t, `
 		model
@@ -1164,10 +1164,10 @@ func TestSQLResolverIntegration_ConditionedGroupWithTTU(t *testing.T) {
 	})
 }
 
-// TestSQLResolverIntegration_ContextualTuplePrecedence cross-checks that a contextual tuple with a
+// TestWeightedResolverIntegration_ContextualTuplePrecedence cross-checks that a contextual tuple with a
 // false condition overrides a stored tuple with the same key. `editor`'s restriction selects the
 // query path.
-func TestSQLResolverIntegration_ContextualTuplePrecedence(t *testing.T) {
+func TestWeightedResolverIntegration_ContextualTuplePrecedence(t *testing.T) {
 	e := setupResolveEnv(t)
 
 	for _, editor := range []string{"[user]", "[user with cond]"} {
