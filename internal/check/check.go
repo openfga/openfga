@@ -38,7 +38,7 @@ var ErrWildcardInvalidRequest = errors.New("wildcard request cannot be resolved 
 var ErrInvalidLogicalEdge = errors.New("a group of logical edges is required to have an associated node")
 
 // LogicalEdge is either a single edge
-// or a group of weight-1 Edges that share a parent Node, with the Operator of the caller
+// or a group of weight-1 Edges that share a parent Node, with the Operator of the caller.
 type LogicalEdge struct {
 	Node     *graph.WeightedAuthorizationModelNode
 	Operator string
@@ -380,7 +380,7 @@ func (r *Resolver) ResolveUnionEdges(ctx context.Context, req *Request, edges []
 	return &Response{Allowed: false}, nil
 }
 
-// SplitWeightOne splits node's edges into one group of weight-1 edges and the rest as ungrouped edges
+// SplitWeightOne splits node's edges into one group of weight-1 edges and the rest as ungrouped edges.
 func (r *Resolver) SplitWeightOne(ctx context.Context, req *Request, node *graph.WeightedAuthorizationModelNode, edges []*graph.WeightedAuthorizationModelEdge) (groupedEdges, ungroupedEdges []*graph.WeightedAuthorizationModelEdge) {
 	if len(edges) < 2 || !r.canGroupWeightOne(ctx, req) {
 		return nil, edges
@@ -424,13 +424,13 @@ func weightOnePlanDecided(ctx context.Context, req *Request) bool {
 	return decided != nil && decided == req
 }
 
-// canGroupWeightOne reports whether group LogicalEdges can be built
+// canGroupWeightOne reports whether group LogicalEdges can be built.
 func (r *Resolver) canGroupWeightOne(ctx context.Context, req *Request) bool {
 	// TODO: add r.sqlOptimizationsEnabled && r.datastore.Resolver(req.GetConsistency()) != nil after SQL strategy is added
 	return !weightOnePlanDecided(ctx, req)
 }
 
-// GatherLogicalEdges returns the LogicalEdges
+// GatherLogicalEdges returns the LogicalEdges.
 func (r *Resolver) GatherLogicalEdges(ctx context.Context, req *Request, node *graph.WeightedAuthorizationModelNode, operator string, edges []*graph.WeightedAuthorizationModelEdge) []LogicalEdge {
 	groupedEdges, ungroupedEdges := r.SplitWeightOne(ctx, req, node, edges)
 
