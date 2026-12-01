@@ -10,6 +10,8 @@ import (
 // Querier executes a query.Statement. Implementations must support every statement, so Execute
 // never returns an "unsupported" error.
 type Querier interface {
+	// Execute may keep using stmt after it returns, until the statement completes (e.g., when the
+	// statement is shared with other callers), so callers must not modify stmt once passed.
 	Execute(ctx context.Context, stmt *query.Statement) (Rows, error)
 }
 

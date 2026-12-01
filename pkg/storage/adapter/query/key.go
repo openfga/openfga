@@ -1,6 +1,7 @@
 package query
 
 import (
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"math"
@@ -36,7 +37,8 @@ func (s *Statement) Key() (string, error) {
 const (
 	tagNil byte = iota
 	tagCol
-	tagValue // BindNode and LitNode select the same rows.
+	tagBind
+	tagLit // distinct from tagBind: backends render literals in ways a bind does not
 	tagSetBind
 	tagCompare
 	tagLike
@@ -69,6 +71,8 @@ const (
 	valUint
 	valFloat
 	valTime
+	valNilBytes   // drivers can bind a nil slice as NULL, unlike an empty one
+	valFloat32Lit // a float32 literal renders at float32 precision
 )
 
 type keyEncoder struct{ b *keys.Builder }
@@ -152,16 +156,16 @@ func (e keyEncoder) node(n ast.Node) error {
 		e.b.EncodeString(x.Alias)
 		e.b.EncodeUint64(uint64(x.Name))
 	case ast.BindNode:
-		e.b.EncodeByte(tagValue)
-		return e.value(x.Value)
+		e.b.EncodeByte(tagBind)
+		return e.value(x.Value, false)
 	case ast.LitNode:
-		e.b.EncodeByte(tagValue)
-		return e.value(x.Value)
+		e.b.EncodeByte(tagLit)
+		return e.value(x.Value, true)
 	case ast.SetBindNode:
 		e.b.EncodeByte(tagSetBind)
 		e.b.EncodeArrayHeader(len(x.Elems))
 		for _, v := range x.Elems {
-			if err := e.value(v); err != nil {
+			if err := e.value(v, false); err != nil {
 				return err
 			}
 		}
@@ -264,7 +268,8 @@ func (e keyEncoder) node(n ast.Node) error {
 	return nil
 }
 
-func (e keyEncoder) value(v any) error {
+// value encodes v as a bind, or as a literal when lit is set.
+func (e keyEncoder) value(v any, lit bool) error {
 	switch x := v.(type) {
 	case nil:
 		e.b.EncodeByte(valNull)
@@ -288,14 +293,20 @@ func (e keyEncoder) value(v any) error {
 		e.b.EncodeUint64(uint64(x.Unix()))
 		e.b.EncodeUint64(uint64(x.Nanosecond()))
 		e.b.EncodeString(x.Location().String())
+		_, offset := x.Zone() // unnamed fixed zones share an empty location name
+		e.b.EncodeUint64(uint64(int64(offset)))
 	default:
-		return e.reflectValue(v)
+		return e.reflectValue(v, lit)
 	}
 	return nil
 }
 
 // reflectValue covers named and less common types, matching how drivers convert them by kind.
-func (e keyEncoder) reflectValue(v any) error {
+func (e keyEncoder) reflectValue(v any, lit bool) error {
+	// A driver binds what Value returns, which need not match the underlying value.
+	if _, ok := v.(driver.Valuer); ok {
+		return fmt.Errorf("%w: driver.Valuer %T", ErrUnkeyable, v)
+	}
 	rv := reflect.ValueOf(v)
 	switch rv.Kind() {
 	case reflect.String:
@@ -304,7 +315,14 @@ func (e keyEncoder) reflectValue(v any) error {
 		e.putInt(rv.Int())
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
 		e.putUint(rv.Uint())
-	case reflect.Float32, reflect.Float64:
+	case reflect.Float32:
+		if lit {
+			e.b.EncodeByte(valFloat32Lit)
+			e.b.EncodeUint64(uint64(math.Float32bits(float32(rv.Float()))))
+			return nil
+		}
+		e.putFloat(rv.Float())
+	case reflect.Float64:
 		e.putFloat(rv.Float())
 	case reflect.Slice:
 		if rv.Type().Elem().Kind() != reflect.Uint8 {
@@ -323,6 +341,10 @@ func (e keyEncoder) putString(s string) {
 }
 
 func (e keyEncoder) putBytes(b []byte) {
+	if b == nil {
+		e.b.EncodeByte(valNilBytes)
+		return
+	}
 	e.b.EncodeByte(valBytes)
 	e.b.EncodeBytes(b)
 }

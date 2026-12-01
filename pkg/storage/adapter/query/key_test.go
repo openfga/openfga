@@ -1,6 +1,7 @@
 package query
 
 import (
+	"database/sql/driver"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -15,6 +16,20 @@ import (
 )
 
 type namedString string
+
+type namedBytes []byte
+
+// valuerString binds as something other than its underlying string.
+type valuerString string
+
+func (v valuerString) Value() (driver.Value, error) { return "bound:" + string(v), nil }
+
+func mustParseTime(t *testing.T, s string) time.Time {
+	t.Helper()
+	tm, err := time.Parse(time.RFC3339, s)
+	require.NoError(t, err)
+	return tm
+}
 
 // everyNode returns a statement that uses every node type, so mutating any field it reaches
 // exercises every encoder case.
@@ -227,19 +242,22 @@ func TestKeyEquivalence(t *testing.T) {
 			Where:   fga.CompareNode{Op: fga.OpEq, Left: fga.ColNode{Alias: "a", Name: fga.ColObjectID}, Right: fga.BindNode{Value: v}},
 		}}
 	}
-	lit := where("x")
-	lit.Select.Where = fga.CompareNode{Op: fga.OpEq, Left: fga.ColNode{Alias: "a", Name: fga.ColObjectID}, Right: fga.LitNode{Value: "x"}}
+	lit := func(v any) *Statement {
+		s := where(nil)
+		s.Select.Where = fga.CompareNode{Op: fga.OpEq, Left: fga.ColNode{Alias: "a", Name: fga.ColObjectID}, Right: fga.LitNode{Value: v}}
+		return s
+	}
 
 	same := []struct {
 		name string
 		a, b *Statement
 	}{
-		{"bind and literal", where("x"), lit},
 		{"int widths", where(int64(7)), where(int32(7))},
 		{"int and int64", where(7), where(int64(7))},
 		{"named string", where(namedString("x")), where("x")},
 		{"named uint", where(fga.SubjectKinds(1)), where(uint8(1))},
-		{"float widths", where(float32(0.5)), where(0.5)},
+		{"bound float widths", where(float32(0.1)), where(float64(float32(0.1)))},
+		{"nil bytes of any type", where([]byte(nil)), where(namedBytes(nil))},
 	}
 	for _, tc := range same {
 		t.Run("same/"+tc.name, func(t *testing.T) {
@@ -259,6 +277,12 @@ func TestKeyEquivalence(t *testing.T) {
 		{"nil and empty string", where(nil), where("")},
 		{"time zones", where(utc), where(utc.In(time.FixedZone("X", 0)))},
 		{"negative zero", where(0.0), where(negZero())},
+		{"bind and literal", where("x"), lit("x")},
+		{"literal float widths", lit(float32(0.1)), lit(float64(float32(0.1)))},
+		{"nil and empty bytes", where([]byte(nil)), where([]byte{})},
+		{"named nil and empty bytes", where(namedBytes(nil)), where(namedBytes{})},
+		{"nil bytes and NULL", where([]byte(nil)), where(nil)},
+		{"zone offsets with the same name", where(mustParseTime(t, "2026-01-01T00:00:00+01:00")), where(mustParseTime(t, "2026-01-01T01:00:00+02:00"))},
 	}
 	for _, tc := range differ {
 		t.Run("differ/"+tc.name, func(t *testing.T) {
@@ -289,13 +313,14 @@ func negZero() float64 {
 
 func TestKeyUnkeyable(t *testing.T) {
 	cases := map[string]*Statement{
-		"bool value":       {Select: fga.Select{Where: fga.CompareNode{Left: fga.BindNode{Value: true}}}},
-		"struct value":     {Select: fga.Select{Where: fga.CompareNode{Left: fga.BindNode{Value: struct{}{}}}}},
-		"non-byte slice":   {Select: fga.Select{Where: fga.CompareNode{Left: fga.BindNode{Value: []int{1}}}}},
-		"set element":      {Select: fga.Select{Where: fga.QuantifiedNode{Set: fga.SetBindNode{Elems: []any{map[string]int{}}}}}},
-		"pointer node":     {Select: fga.Select{Columns: []fga.Projection{&fga.ColNode{Alias: "a"}}}},
-		"nil subquery":     {Select: fga.Select{Where: fga.ExistsNode{}}},
-		"nested bad value": {Select: fga.Select{Columns: []fga.Projection{fga.SubqueryNode{Stmt: &fga.Select{Where: fga.CompareNode{Left: fga.LitNode{Value: true}}}}}}},
+		"bool value":          {Select: fga.Select{Where: fga.CompareNode{Left: fga.BindNode{Value: true}}}},
+		"driver.Valuer value": {Select: fga.Select{Where: fga.CompareNode{Left: fga.BindNode{Value: valuerString("x")}}}},
+		"struct value":        {Select: fga.Select{Where: fga.CompareNode{Left: fga.BindNode{Value: struct{}{}}}}},
+		"non-byte slice":      {Select: fga.Select{Where: fga.CompareNode{Left: fga.BindNode{Value: []int{1}}}}},
+		"set element":         {Select: fga.Select{Where: fga.QuantifiedNode{Set: fga.SetBindNode{Elems: []any{map[string]int{}}}}}},
+		"pointer node":        {Select: fga.Select{Columns: []fga.Projection{&fga.ColNode{Alias: "a"}}}},
+		"nil subquery":        {Select: fga.Select{Where: fga.ExistsNode{}}},
+		"nested bad value":    {Select: fga.Select{Columns: []fga.Projection{fga.SubqueryNode{Stmt: &fga.Select{Where: fga.CompareNode{Left: fga.LitNode{Value: true}}}}}}},
 	}
 	for name, s := range cases {
 		t.Run(name, func(t *testing.T) {

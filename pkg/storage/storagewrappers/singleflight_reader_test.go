@@ -324,12 +324,12 @@ func TestSingleflightQuerierDeadline(t *testing.T) {
 		name           string
 		requestTimeout time.Duration
 		callerTimeout  time.Duration // 0: no deadline
-		want           time.Duration
+		want           time.Duration // 0: no deadline
 	}{
 		{"caller has more time than half the request timeout", 4 * time.Second, 10 * time.Second, 10 * time.Second},
 		{"caller has less time than half the request timeout", 4 * time.Second, 100 * time.Millisecond, 2 * time.Second},
-		{"caller without a deadline", 4 * time.Second, 0, 4 * time.Second},
-		{"non-positive request timeout uses the default", 0, 0, config.DefaultRequestTimeout},
+		{"caller without a deadline", 4 * time.Second, 0, 0},
+		{"non-positive request timeout uses the default", 0, 100 * time.Millisecond, config.DefaultRequestTimeout / 2},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -348,6 +348,10 @@ func TestSingleflightQuerierDeadline(t *testing.T) {
 			require.NoError(t, execStrings(ctx, q, sfStmt("x")).err)
 
 			deadline, ok := (<-inner.started).Deadline()
+			if tc.want == 0 {
+				require.False(t, ok, "a caller without a deadline gets a statement without one")
+				return
+			}
 			require.True(t, ok)
 			require.WithinDuration(t, start.Add(tc.want), deadline, 250*time.Millisecond)
 		})
@@ -578,4 +582,68 @@ func TestSingleflightQuerierHigherConsistencyUsesInner(t *testing.T) {
 	inner := newSFInner(nil)
 	got := newSFReader(t, inner, time.Second).Querier(openfgav1.ConsistencyPreference_HIGHER_CONSISTENCY)
 	require.Same(t, inner, got)
+}
+
+// Without a deadline, a statement slower than the request timeout must still complete rather than
+// time out and be retried by the same caller forever.
+func TestSingleflightQuerierCallerWithoutDeadlineCompletes(t *testing.T) {
+	const requestTimeout = 200 * time.Millisecond
+	slow := func(ctx context.Context, _ int32) (adapter.Rows, error) {
+		select {
+		case <-time.After(3 * requestTimeout):
+			return &driverRows{data: [][]any{{"doc:1"}}}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+
+	t.Run("alone", func(t *testing.T) {
+		inner := newSFInner(slow)
+		q := newSFReader(t, inner, requestTimeout).Querier(unspecified)
+
+		r := receive(t, goExec(context.Background(), q, sfStmt("x")))
+		require.NoError(t, r.err)
+		require.Equal(t, []string{"doc:1"}, r.ids)
+		require.EqualValues(t, 1, inner.calls.Load())
+	})
+
+	t.Run("after joining a flight that timed out", func(t *testing.T) {
+		inner := newSFInner(slow)
+		q := newSFReader(t, inner, requestTimeout).Querier(unspecified)
+		stmt := sfStmt("x")
+
+		leaderCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+		leader := goExec(leaderCtx, q, stmt)
+		<-inner.started
+		follower := joinFollower(context.Background(), q, stmt)
+
+		require.ErrorIs(t, receive(t, leader).err, context.DeadlineExceeded)
+		r := receive(t, follower)
+		require.NoError(t, r.err)
+		require.Equal(t, []string{"doc:1"}, r.ids)
+		require.EqualValues(t, 2, inner.calls.Load(), "the follower leads one retry, which has no deadline")
+	})
+}
+
+// The shared statement recovers a panic, so the request keeps using its bounded reader afterwards.
+func TestSingleflightQuerierPanicReleasesBoundedSlot(t *testing.T) {
+	inner := newSFInner(func(_ context.Context, call int32) (adapter.Rows, error) {
+		if call == 1 {
+			panic("renderer bug")
+		}
+		return &driverRows{data: [][]any{{"doc:1"}}}, nil
+	})
+	ds := mocks.NewMockOpenFGADatastore(gomock.NewController(t))
+	ds.EXPECT().Querier(gomock.Any()).Return(inner).AnyTimes()
+	bounded := NewBoundedTupleReader(ds, &Operation{Method: apimethod.Check, Concurrency: 1})
+	q := NewSingleflightTupleReader(bounded, &singleflight.Group{}, time.Second).Querier(unspecified)
+
+	require.ErrorContains(t, execStrings(context.Background(), q, sfStmt("a")).err, "renderer bug")
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	r := execStrings(ctx, q, sfStmt("b"))
+	require.NoError(t, r.err, "the panicking statement's slot was released")
+	require.Equal(t, []string{"doc:1"}, r.ids)
 }

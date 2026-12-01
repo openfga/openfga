@@ -84,6 +84,13 @@ func (q *boundedQuerier) Execute(ctx context.Context, stmt *query.Statement) (ad
 	if err := q.bound(ctx, "Querier"); err != nil {
 		return nil, err
 	}
+	// A caller may recover the panic and keep using this reader, so the slot must not leak.
+	defer func() {
+		if p := recover(); p != nil {
+			q.done()
+			panic(p)
+		}
+	}()
 	rows, err := q.Querier.Execute(ctx, stmt)
 	if err != nil {
 		q.done()
