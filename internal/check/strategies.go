@@ -38,6 +38,20 @@ var DefaultRecursivePlan = &planner.PlanConfig{
 	Beta:  2.0,
 }
 
+const SQLStrategyName = "sql"
+
+var SQLPlan = &planner.PlanConfig{
+	Name:         SQLStrategyName,
+	InitialGuess: 20 * time.Millisecond, // below default's 50ms
+	// High Lambda: Represents strong confidence in the initial guess. It's like
+	// starting with the belief of having already seen 10 good runs.
+	Lambda: 10.0,
+	// Moderate expected precision: 𝐸[𝜏]= 𝛼/𝛽 = 6/3 = 2
+	// Moderate expected variance: E[σ2]= β/(α−1) =3/5 = 0.6
+	Alpha: 6.0,
+	Beta:  3.0,
+}
+
 const WeightTwoStrategyName = "weight2"
 
 // This strategy is configured to show that it has proven fast and consistent.
