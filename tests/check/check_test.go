@@ -127,9 +127,12 @@ func runMatrixWithEngine(t *testing.T, engine string) {
 	}
 }
 
-// subtestsFiltered reports whether -run narrows into subtests, in which case only part of the
-// matrix ran and strategy-selection assertions would not be meaningful.
+// subtestsFiltered reports whether filtering may run only part of the matrix,
+// making strategy-selection assertions unreliable.
 func subtestsFiltered() bool {
+	if f := flag.Lookup("test.skip"); f != nil && f.Value.String() != "" {
+		return true
+	}
 	f := flag.Lookup("test.run")
 	return f != nil && strings.Contains(f.Value.String(), "/")
 }
