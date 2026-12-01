@@ -304,3 +304,28 @@ func TestBoundedResolverCountsItems(t *testing.T) {
 
 	require.Equal(t, uint64(3), b.GetMetadata().DatastoreItemCount)
 }
+
+// panickingQuerier panics on its first Execute and returns rows afterwards.
+type panickingQuerier struct{ calls atomic.Int32 }
+
+func (q *panickingQuerier) Execute(context.Context, *query.Statement) (adapter.Rows, error) {
+	if q.calls.Add(1) == 1 {
+		panic("boom")
+	}
+	return &fakeRows{}, nil
+}
+
+func TestBoundedQuerierReleasesSlotOnPanic(t *testing.T) {
+	ds := mocks.NewMockOpenFGADatastore(gomock.NewController(t))
+	ds.EXPECT().Querier(gomock.Any()).Return(&panickingQuerier{}).AnyTimes()
+	q := NewBoundedTupleReader(ds, &Operation{Method: apimethod.Check, Concurrency: 1}).
+		Querier(openfgav1.ConsistencyPreference_UNSPECIFIED)
+
+	require.PanicsWithValue(t, "boom", func() { _, _ = q.Execute(context.Background(), &query.Statement{}) })
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	rows, err := q.Execute(ctx, &query.Statement{})
+	require.NoError(t, err, "the only slot must be free again")
+	require.NoError(t, rows.Close())
+}

@@ -119,8 +119,16 @@ func (q *sfQuerier) load(ctx context.Context, stmt *query.Statement) (rows adapt
 		}
 	}()
 
-	// A derived context cannot outlive its parent's deadline, so remove deadline/cancellation and add ours.
-	qctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), q.timeout(ctx))
+	// A derived context cannot outlive its parent's deadline, so remove deadline/cancellation and add our own.
+	qctx := context.WithoutCancel(ctx)
+	var cancel context.CancelFunc
+	if deadline, ok := ctx.Deadline(); ok {
+		// The floor keeps a nearly expired leader from cutting the statement short for its followers.
+		qctx, cancel = context.WithTimeout(qctx, max(time.Until(deadline), q.requestTimeout/2))
+	} else {
+		// No deadline: a timeout would only be retried by this same caller, without end.
+		qctx, cancel = context.WithCancel(qctx)
+	}
 	defer cancel()
 	// ContextTracerWrapper determines if cancellation should propagate to the datastore.
 	// Check for parent cancellation since we removed it, and cancel qctx if parent is cancelled.
@@ -145,17 +153,6 @@ func (q *sfQuerier) load(ctx context.Context, stmt *query.Statement) (rows adapt
 		}
 	}
 	return rows, err
-}
-
-// timeout is max(time left before ctx's deadline, half the request timeout), or the request
-// timeout when ctx has no deadline. The floor keeps a nearly expired leader from starting a
-// statement too short to serve its followers.
-func (q *sfQuerier) timeout(ctx context.Context) time.Duration {
-	deadline, ok := ctx.Deadline()
-	if !ok {
-		return q.requestTimeout
-	}
-	return max(time.Until(deadline), q.requestTimeout/2)
 }
 
 // staticRows returns rows as a StaticRows, buffering it unless it already is one.
