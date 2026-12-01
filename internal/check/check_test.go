@@ -512,12 +512,12 @@ func TestGatherLogicalEdges(t *testing.T) {
 			name        string
 			sqlEnabled  bool
 			sqlResolver adapter.Resolver
-			ctx         context.Context
+			planDecided bool
 		}{
-			{name: "flag_disabled", sqlEnabled: false, sqlResolver: &fakeResolver{}, ctx: context.Background()},
-			{name: "no_sql_resolver", sqlEnabled: true, sqlResolver: nil, ctx: context.Background()},
+			{name: "flag_disabled", sqlEnabled: false, sqlResolver: &fakeResolver{}},
+			{name: "no_sql_resolver", sqlEnabled: true, sqlResolver: nil},
 			// inside a planned weight-1 group the nested operators must not be grouped (and planned) again
-			{name: "weight_one_plan_already_decided", sqlEnabled: true, sqlResolver: &fakeResolver{}, ctx: withWeightOnePlanDecided(context.Background())},
+			{name: "weight_one_plan_already_decided", sqlEnabled: true, sqlResolver: &fakeResolver{}, planDecided: true},
 		}
 
 		for _, tt := range tests {
@@ -535,7 +535,12 @@ func TestGatherLogicalEdges(t *testing.T) {
 				})
 				require.NoError(t, err)
 
-				logicalEdges := resolver.GatherLogicalEdges(tt.ctx, req, node, authzGraph.UnionOperator, edges)
+				ctx := context.Background()
+				if tt.planDecided {
+					ctx = withWeightOnePlanDecided(ctx, req)
+				}
+
+				logicalEdges := resolver.GatherLogicalEdges(ctx, req, node, authzGraph.UnionOperator, edges)
 				require.Len(t, logicalEdges, len(edges))
 				for i, le := range logicalEdges {
 					require.Nil(t, le.Node)
@@ -543,6 +548,40 @@ func TestGatherLogicalEdges(t *testing.T) {
 				}
 			})
 		}
+	})
+
+	t.Run("plan_decided_only_applies_to_the_same_request", func(t *testing.T) {
+		// A dispatched subproblem (e.g. the TTU in `... or viewer from parent`) gets its own *Request,
+		// so a context marked for the parent request must not stop it from grouping (and planning).
+		mg, err := modelgraph.New(testutils.MustTransformDSLToProtoWithID(`
+			model
+			  schema 1.1
+			type user
+			type document
+			  relations
+			    define editor: [user]
+			    define viewer: [user] or editor`))
+		require.NoError(t, err)
+
+		node, ok := mg.GetNodeByID("document#viewer")
+		require.True(t, ok)
+		edges, err := mg.FlattenNode(node, "user", false, "")
+		require.NoError(t, err)
+		require.Len(t, edges, 2)
+
+		resolver := newSQLResolver(t, mg)
+		req, err := NewRequest(RequestParams{
+			StoreID:  ulid.Make().String(),
+			Model:    mg,
+			TupleKey: tuple.NewTupleKey("document:1", "viewer", "user:alice"),
+		})
+		require.NoError(t, err)
+		childReq := req.cloneWithTupleKey(tuple.NewTupleKey("document:2", "viewer", "user:alice"))
+
+		ctx := withWeightOnePlanDecided(context.Background(), req)
+
+		require.Equal(t, []string{"single:user", "single:user"}, describe(t, resolver.GatherLogicalEdges(ctx, req, node, authzGraph.UnionOperator, edges)))
+		require.Equal(t, []string{"group(union):[user,user]"}, describe(t, resolver.GatherLogicalEdges(ctx, childReq, node, authzGraph.UnionOperator, edges)))
 	})
 
 	t.Run("recursive_flatten_groups_same_weight_one_edges", func(t *testing.T) {
@@ -581,7 +620,14 @@ func TestGatherLogicalEdges(t *testing.T) {
 				mg, err := modelgraph.New(testutils.MustTransformDSLToProtoWithID(model))
 				require.NoError(t, err)
 
-				resolver := New(Config{Model: mg})
+				resolver := newSQLResolver(t, mg)
+
+				req, err := NewRequest(RequestParams{
+					StoreID:  ulid.Make().String(),
+					Model:    mg,
+					TupleKey: tuple.NewTupleKey("document:1", "viewer", "user:alice"),
+				})
+				require.NoError(t, err)
 
 				node, ok := mg.GetNodeByID("document#viewer")
 				require.True(t, ok)
@@ -596,8 +642,8 @@ func TestGatherLogicalEdges(t *testing.T) {
 				nonRecursiveEdges, err := mg.FlattenNode(recursiveEdge.GetTo(), "user", false, recursiveEdge.GetRecursiveRelation())
 				require.NoError(t, err)
 
-				fullWeightOne, _ := resolver.SplitWeightOne("user", fullEdges...)
-				nonRecursiveWeightOne, _ := resolver.SplitWeightOne("user", nonRecursiveEdges...)
+				fullWeightOne, _ := resolver.SplitWeightOne(context.Background(), req, node, fullEdges)
+				nonRecursiveWeightOne, _ := resolver.SplitWeightOne(context.Background(), req, recursiveEdge.GetTo(), nonRecursiveEdges)
 				require.GreaterOrEqual(t, len(fullWeightOne), 2)
 				require.ElementsMatch(t, fullWeightOne, nonRecursiveWeightOne)
 			})
