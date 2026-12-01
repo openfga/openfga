@@ -44,8 +44,12 @@ func StartServer(t testing.TB, cfg *serverconfig.Config) {
 // StartServerWithContext starts a server in random ports and with a specific ServerContext and waits until it is healthy.
 // When the test ends, all resources are cleaned.
 func StartServerWithContext(t testing.TB, cfg *serverconfig.Config, serverCtx *run.ServerContext) {
-	container := storage.RunDatastoreTestContainer(t, cfg.Datastore.Engine)
-	cfg.Datastore.URI = container.GetConnectionURI(true)
+	// A caller may pre-set the URI (e.g. a migrated in-memory datastore kept alive for the test);
+	// only spin up a fresh container when it hasn't.
+	if cfg.Datastore.URI == "" {
+		container := storage.RunDatastoreTestContainer(t, cfg.Datastore.Engine)
+		cfg.Datastore.URI = container.GetConnectionURI(true)
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -89,14 +93,12 @@ func StartServerWithContext(t testing.TB, cfg *serverconfig.Config, serverCtx *r
 	testutils.EnsureServiceHealthy(t, cfg.GRPC.Addr, cfg.HTTP.Addr, nil)
 }
 
-// BuildClientInterface sets up test client interface to be used for matrix test.
-func BuildClientInterface(t *testing.T, engine string, experimentals []string) ClientInterface {
+func matrixTestConfig(experimentals []string) *serverconfig.Config {
 	cfg := testutils.MustDefaultConfigForParallelTests()
 	if len(experimentals) > 0 {
 		cfg.Experimentals = append(cfg.Experimentals, experimentals...)
 	}
 	cfg.Log.Level = "error"
-	cfg.Datastore.Engine = engine
 	cfg.ListUsersDeadline = 0   // no deadline
 	cfg.ListObjectsDeadline = 0 // no deadline
 	cfg.SharedIterator.Enabled = true
@@ -104,9 +106,28 @@ func BuildClientInterface(t *testing.T, engine string, experimentals []string) C
 	cfg.CheckIteratorCache.Enabled = true
 	cfg.ListObjectsIteratorCache.Enabled = true
 	cfg.ContextPropagationToDatastore = true
+	return cfg
+}
 
+func clientFor(t *testing.T, cfg *serverconfig.Config) ClientInterface {
 	StartServer(t, cfg)
-
 	conn := testutils.CreateGrpcConnection(t, cfg.GRPC.Addr)
 	return openfgav1.NewOpenFGAServiceClient(conn)
+}
+
+// BuildClientInterface sets up test client interface to be used for matrix test.
+func BuildClientInterface(t *testing.T, engine string, experimentals []string) ClientInterface {
+	cfg := matrixTestConfig(experimentals)
+	cfg.Datastore.Engine = engine
+	return clientFor(t, cfg)
+}
+
+// BuildClientInterfaceInMemorySqlite builds a matrix test client backed by a shared-cache in-memory
+// SQLite datastore, migrated and kept alive for the test's duration (no file or container needed).
+func BuildClientInterfaceInMemorySqlite(t *testing.T, experimentals []string) ClientInterface {
+	cfg := matrixTestConfig(experimentals)
+	cfg.Datastore.Engine = "sqlite"
+	container := storage.NewSqliteTestContainer().RunSqliteInMemoryTestDatabase(t)
+	cfg.Datastore.URI = container.GetConnectionURI(true)
+	return clientFor(t, cfg)
 }

@@ -83,6 +83,7 @@ type Config struct {
 	Logger                    logger.Logger
 	GroupStrategies           map[string]GroupStrategy
 	EdgeStrategies            map[string]EdgeStrategy
+	SQLOptimizationsEnabled   bool
 }
 
 type Resolver struct {
@@ -96,8 +97,9 @@ type Resolver struct {
 	upstreamTimeout           time.Duration
 	logger                    logger.Logger
 
-	groupStrategies map[string]GroupStrategy
-	edgeStrategies  map[string]EdgeStrategy
+	groupStrategies         map[string]GroupStrategy
+	edgeStrategies          map[string]EdgeStrategy
+	sqlOptimizationsEnabled bool
 }
 
 func New(cfg Config) *Resolver {
@@ -113,6 +115,7 @@ func New(cfg Config) *Resolver {
 		logger:                    cfg.Logger,
 		groupStrategies:           cfg.GroupStrategies,
 		edgeStrategies:            cfg.EdgeStrategies,
+		sqlOptimizationsEnabled:   cfg.SQLOptimizationsEnabled,
 	}
 
 	if r.cache == nil {
@@ -132,7 +135,7 @@ func New(cfg Config) *Resolver {
 	if r.groupStrategies == nil {
 		r.groupStrategies = map[string]GroupStrategy{
 			DefaultStrategyName: defaultStrategy,
-			//SQLStrategyName:     NewSQL(cfg.Model, cfg.Datastore), // TODO: add later
+			SQLStrategyName:     NewSQL(cfg.Model, cfg.Datastore),
 		}
 	}
 	return r

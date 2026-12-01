@@ -43,7 +43,7 @@ func TestResolveUnion(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockCache := mocks.NewMockInMemoryCache[any](ctrl)
 
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -95,7 +95,7 @@ func TestResolveUnion(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockCache := mocks.NewMockInMemoryCache[any](ctrl)
 
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -210,7 +210,7 @@ func TestResolveUnion(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockCache := mocks.NewMockInMemoryCache[any](ctrl)
 
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -617,7 +617,7 @@ func TestResolveUnionEdges(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
            model
@@ -675,7 +675,7 @@ func TestResolveUnionEdges(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
            model
@@ -728,7 +728,7 @@ func TestResolveUnionEdges(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
            model
@@ -782,7 +782,7 @@ func TestResolveUnionEdges(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockCache := mocks.NewMockInMemoryCache[any](ctrl)
 
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -902,7 +902,7 @@ func TestResolveUnionEdges(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockCache := mocks.NewMockInMemoryCache[any](ctrl)
 
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -941,7 +941,7 @@ func TestResolveUnionEdges(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
            model
@@ -999,7 +999,7 @@ func TestResolveUnionEdges(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
            model
@@ -1052,7 +1052,7 @@ func TestResolveUnionEdges(t *testing.T) {
 		mockCache := mocks.NewMockInMemoryCache[any](ctrl)
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
 
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
            model
@@ -1133,6 +1133,124 @@ func (s *alwaysFalseNilErrStrategy) TTU(_ context.Context, _ *Request, _ *authzG
 	return &Response{Allowed: false}, nil
 }
 
+func TestResolveLogicalEdge_SQLOptimizationsFlag(t *testing.T) {
+	// group#member fans out into multiple weight-1 edges, so ResolveLogicalEdge routes it
+	// through a GroupStrategy (the SQL-gated path) rather than a single-edge resolution.
+	model := testutils.MustTransformDSLToProtoWithID(`
+		model
+		  schema 1.1
+		type user
+		type group
+		  relations
+		    define member: [user] or admin
+		    define admin: [user]
+	`)
+
+	mg, err := modelgraph.New(model)
+	require.NoError(t, err)
+
+	node, ok := mg.GetNodeByID("group#member")
+	require.True(t, ok)
+
+	t.Run("flag_off_uses_default_and_skips_planner_and_sql", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		storeID := ulid.Make().String()
+
+		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
+		// A non-nil querier normally makes the SQL strategy eligible; the disabled flag must
+		// still force the default strategy.
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(&fakeResolver{}).AnyTimes()
+
+		// No expectations: the planner must not be consulted.
+		mockPlanner := mocks.NewMockManager(ctrl)
+
+		defaultStrategy := NewMockGroupStrategy(ctrl)
+		sqlStrategy := NewMockGroupStrategy(ctrl)
+
+		defaultStrategy.EXPECT().Union(gomock.Any(), gomock.Any(), gomock.Any()).Return(&Response{Allowed: true}, nil).Times(1)
+
+		resolver := New(Config{
+			Model:                   mg,
+			Datastore:               mockDatastore,
+			Cache:                   storage.NewNoopCache(),
+			Planner:                 mockPlanner,
+			ConcurrencyLimit:        10,
+			SQLOptimizationsEnabled: false,
+		})
+		resolver.groupStrategies = map[string]GroupStrategy{
+			DefaultStrategyName: defaultStrategy,
+			SQLStrategyName:     sqlStrategy,
+		}
+
+		req, err := NewRequest(RequestParams{
+			StoreID:  storeID,
+			Model:    mg,
+			TupleKey: tuple.NewTupleKey("group:1", "member", "user:maria"),
+		})
+		require.NoError(t, err)
+		edges, err := mg.FlattenNode(node, req.GetUserType(), req.IsTypedWildcard(), "")
+		require.NoError(t, err)
+
+		res, err := resolver.ResolveLogicalEdge(context.Background(), req, &LogicalEdge{Node: node, Edges: edges}, nil)
+		require.NoError(t, err)
+		require.True(t, res.GetAllowed())
+	})
+
+	t.Run("flag_on_offers_sql_candidate_to_planner", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		storeID := ulid.Make().String()
+
+		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(&fakeResolver{}).AnyTimes()
+
+		mockPlanner := mocks.NewMockManager(ctrl)
+		mockSelector := mocks.NewMockSelector(ctrl)
+
+		mockPlanner.EXPECT().GetPlanSelector(gomock.Any()).Return(mockSelector).Times(1)
+		mockSelector.EXPECT().Select(gomock.Any()).DoAndReturn(func(candidates map[string]*planner.PlanConfig) *planner.PlanConfig {
+			require.Contains(t, candidates, DefaultStrategyName)
+			require.Contains(t, candidates, SQLStrategyName)
+			return SQLPlan
+		}).Times(1)
+		mockSelector.EXPECT().UpdateStats(SQLPlan, gomock.Any()).Times(1)
+
+		defaultStrategy := NewMockGroupStrategy(ctrl)
+		sqlStrategy := NewMockGroupStrategy(ctrl)
+
+		sqlStrategy.EXPECT().Union(gomock.Any(), gomock.Any(), gomock.Any()).Return(&Response{Allowed: true}, nil).Times(1)
+
+		resolver := New(Config{
+			Model:                   mg,
+			Datastore:               mockDatastore,
+			Cache:                   storage.NewNoopCache(),
+			Planner:                 mockPlanner,
+			ConcurrencyLimit:        10,
+			SQLOptimizationsEnabled: true,
+		})
+		resolver.groupStrategies = map[string]GroupStrategy{
+			DefaultStrategyName: defaultStrategy,
+			SQLStrategyName:     sqlStrategy,
+		}
+
+		req, err := NewRequest(RequestParams{
+			StoreID:  storeID,
+			Model:    mg,
+			TupleKey: tuple.NewTupleKey("group:1", "member", "user:maria"),
+		})
+		require.NoError(t, err)
+		edges, err := mg.FlattenNode(node, req.GetUserType(), req.IsTypedWildcard(), "")
+		require.NoError(t, err)
+
+		res, err := resolver.ResolveLogicalEdge(context.Background(), req, &LogicalEdge{Node: node, Edges: edges}, nil)
+		require.NoError(t, err)
+		require.True(t, res.GetAllowed())
+	})
+}
+
 func TestResolveRecursive(t *testing.T) {
 	t.Run("cancelled_context_does_not_write_to_cache", func(t *testing.T) {
 		// Same invariant as ResolveUnionEdges: the goroutine must not write to cache when
@@ -1153,7 +1271,7 @@ func TestResolveRecursive(t *testing.T) {
 		mockCache := mocks.NewMockInMemoryCache[any](ctrl)
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
 
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		mockCache.EXPECT().Get(gomock.Any()).Return(nil).AnyTimes()
 		mockCache.EXPECT().Set(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
@@ -1225,7 +1343,7 @@ func TestResolveIntersection(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -1288,7 +1406,7 @@ func TestResolveIntersection(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -1349,7 +1467,7 @@ func TestResolveIntersection(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -1405,7 +1523,7 @@ func TestResolveIntersection(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -1455,7 +1573,7 @@ func TestResolveIntersection(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
            model
@@ -1509,7 +1627,7 @@ func TestResolveIntersection(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
            model
@@ -1552,7 +1670,7 @@ func TestResolveIntersection(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
            model
@@ -1802,7 +1920,7 @@ func TestResolveExclusion(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -1860,7 +1978,7 @@ func TestResolveExclusion(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -1913,7 +2031,7 @@ func TestResolveExclusion(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -1971,7 +2089,7 @@ func TestResolveExclusion(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -2031,7 +2149,7 @@ func TestResolveExclusion(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -2091,7 +2209,7 @@ func TestResolveExclusion(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -2141,7 +2259,7 @@ func TestResolveExclusion(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -2218,7 +2336,7 @@ func TestResolveExclusion(t *testing.T) {
 
 				storeID := ulid.Make().String()
 				mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-				mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+				mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 				model := testutils.MustTransformDSLToProtoWithID(`
 					model
@@ -2348,7 +2466,7 @@ func TestResolveExclusion(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -2398,7 +2516,7 @@ func TestResolveExclusion(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		// document#viewer is an exclusion with weight-2 base and weight-1 subtract
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -2465,7 +2583,7 @@ func TestResolveExclusion(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		// document#viewer is an exclusion with weight-2 base and weight-0 subtract for type user
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -2532,7 +2650,7 @@ func TestResolveExclusion(t *testing.T) {
 
 			storeID := ulid.Make().String()
 			mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-			mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+			mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 			// weight-2 base and weight-1 subtract, so they are resolved as two separate single LogicalEdges.
 			model := testutils.MustTransformDSLToProtoWithID(`
@@ -2668,7 +2786,7 @@ func TestResolveCheckUsersetRequest(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		model := testutils.MustTransformDSLToProtoWithID(`
   model
    schema 1.1
@@ -2724,7 +2842,7 @@ func TestResolveCheckUsersetRequest(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		model := testutils.MustTransformDSLToProtoWithID(`
   model
    schema 1.1
@@ -2783,7 +2901,7 @@ func TestResolveCheckUsersetRequest(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		model := testutils.MustTransformDSLToProtoWithID(`
 			   model
 			    schema 1.1
@@ -2842,7 +2960,7 @@ func TestResolveCheckUsersetRequest(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		model := testutils.MustTransformDSLToProtoWithID(`
 		   model
 		    schema 1.1
@@ -2901,7 +3019,7 @@ func TestResolveCheckUsersetRequest(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		model := testutils.MustTransformDSLToProtoWithID(`
 		   model
 		    schema 1.1
@@ -2965,7 +3083,7 @@ func TestResolveCheckUsersetRequest(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		model := testutils.MustTransformDSLToProtoWithID(`
 		   model
 		    schema 1.1
@@ -3024,7 +3142,7 @@ func TestResolveCheckUsersetRequest(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		model := testutils.MustTransformDSLToProtoWithID(`
 		   model
 		    schema 1.1
@@ -3067,7 +3185,7 @@ func TestResolveCheckUsersetRequest(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		model := testutils.MustTransformDSLToProtoWithID(`
 		   model
 		    schema 1.1
@@ -3110,7 +3228,7 @@ func TestResolveCheckUsersetRequest(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		model := testutils.MustTransformDSLToProtoWithID(`
 		   model
 		    schema 1.1
@@ -3184,7 +3302,7 @@ func TestResolveCheckUsersetRequest(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		model := testutils.MustTransformDSLToProtoWithID(`
 		   model
 		    schema 1.1
@@ -3263,7 +3381,7 @@ func TestResolveCheckUsersetRequest(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		model := testutils.MustTransformDSLToProtoWithID(`
 		   model
 		    schema 1.1
@@ -3334,7 +3452,7 @@ func TestResolveCheckUsersetRequest(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		model := testutils.MustTransformDSLToProtoWithID(`
 		   model
 		    schema 1.1
@@ -3396,7 +3514,7 @@ func TestResolveCheckUsersetRequest(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		model := testutils.MustTransformDSLToProtoWithID(`
 		   model
 		    schema 1.1
@@ -3661,7 +3779,7 @@ func TestSpecificType(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
            model
@@ -3718,7 +3836,7 @@ func TestSpecificType(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
 	               model
@@ -3771,7 +3889,7 @@ func TestSpecificType(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
 	               model
@@ -3822,7 +3940,7 @@ func TestSpecificType(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
 	               model
@@ -3884,7 +4002,7 @@ func TestSpecificType(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
 	               model
@@ -3937,7 +4055,7 @@ func TestSpecificType(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
 	               model
@@ -4001,7 +4119,7 @@ func TestSpecificType(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
 	               model
@@ -4066,7 +4184,7 @@ func TestSpecificType(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
 	               model
@@ -4129,7 +4247,7 @@ func TestSpecificType(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
  model
@@ -4178,7 +4296,7 @@ func TestSpecificType(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
  model
@@ -4239,7 +4357,7 @@ func TestSpecificTypeWildcard(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
   model
@@ -4297,7 +4415,7 @@ func TestSpecificTypeWildcard(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
   model
@@ -4351,7 +4469,7 @@ func TestSpecificTypeWildcard(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
   model
@@ -4402,7 +4520,7 @@ func TestSpecificTypeWildcard(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
   model
@@ -4460,7 +4578,7 @@ func TestSpecificTypeWildcard(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
   model
@@ -4513,7 +4631,7 @@ func TestSpecificTypeWildcard(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
   model
@@ -4583,7 +4701,7 @@ func TestSpecificTypeWildcard(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
   model
@@ -4659,7 +4777,7 @@ func TestSpecificTypeWildcard(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
   model
@@ -4714,7 +4832,7 @@ func TestSpecificTypeWildcard(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 
 		model := testutils.MustTransformDSLToProtoWithID(`
  model
@@ -4762,7 +4880,7 @@ func TestSpecificTypeAndRelation(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
 
@@ -4836,7 +4954,7 @@ func TestSpecificTypeAndRelation(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
 
@@ -4899,7 +5017,7 @@ func TestSpecificTypeAndRelation(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
 
@@ -4959,7 +5077,7 @@ func TestSpecificTypeAndRelation(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
 
@@ -5017,7 +5135,7 @@ func TestSpecificTypeAndRelation(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
 
@@ -5077,7 +5195,7 @@ func TestSpecificTypeAndRelation(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
 
@@ -5142,7 +5260,7 @@ func TestSpecificTypeAndRelation(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
 
@@ -5224,7 +5342,7 @@ func TestSpecificTypeAndRelation(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
 
@@ -5309,7 +5427,7 @@ func TestSpecificTypeAndRelation(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
 
@@ -5389,7 +5507,7 @@ func TestTTU(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
 
@@ -5463,7 +5581,7 @@ func TestTTU(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
 
@@ -5528,7 +5646,7 @@ func TestTTU(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
 
@@ -5589,7 +5707,7 @@ func TestTTU(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -5644,7 +5762,7 @@ func TestTTU(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -5701,7 +5819,7 @@ func TestTTU(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
 
@@ -5767,7 +5885,7 @@ func TestTTU(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
 
@@ -5847,7 +5965,7 @@ func TestTTU(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
 
@@ -5928,7 +6046,7 @@ func TestTTU(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
 
@@ -6005,7 +6123,7 @@ func TestResolveRecursiveCheck(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
 
@@ -6077,7 +6195,7 @@ func TestResolveRecursiveCheck(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
 
@@ -6183,7 +6301,7 @@ func TestResolveRecursiveCheck(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
 
@@ -6283,7 +6401,7 @@ func TestResolveRecursiveCheck(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
 
@@ -6352,7 +6470,7 @@ func TestResolveRecursiveCheck(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
 
@@ -6456,7 +6574,7 @@ func TestResolveRecursiveCheck(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
 
@@ -6555,7 +6673,7 @@ func TestResolveRecursiveCheck(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
 
@@ -6641,7 +6759,7 @@ func TestResolveRecursiveCheck(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
 
@@ -6713,7 +6831,7 @@ func TestResolveRecursiveCheck(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
 
@@ -6800,7 +6918,7 @@ func TestResolveRecursiveCheck(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
 
@@ -6874,7 +6992,7 @@ func TestResolveRecursiveCheck(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockCache := mocks.NewMockInMemoryCache[any](ctrl)
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
@@ -6941,7 +7059,7 @@ func TestResolveRecursiveCheck(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockCache := mocks.NewMockInMemoryCache[any](ctrl)
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
@@ -7015,7 +7133,7 @@ func TestResolveCheck(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 		mockPlanner := mocks.NewMockManager(ctrl)
 		mockSelector := mocks.NewMockSelector(ctrl)
 
@@ -7449,7 +7567,7 @@ func TestCheck_NestedRecursiveRelations(t *testing.T) {
 	mockPlanner := mocks.NewMockManager(ctrl)
 	mockSelector := mocks.NewMockSelector(ctrl)
 
-	mockDatastore.EXPECT().Querier(gomock.Any()).AnyTimes()
+	mockDatastore.EXPECT().Resolver(gomock.Any()).AnyTimes()
 
 	model := testutils.MustTransformDSLToProtoWithID(`
 		model
@@ -7642,7 +7760,7 @@ func TestCheck_MultiBranchRecursionOnSameRelation(t *testing.T) {
 			// recursive model exercises. Without this stub the gate's Querier call is
 			// unexpected, and gomock's Goexit inside a resolver worker goroutine deadlocks
 			// the whole check instead of failing.
-			mockDatastore.EXPECT().Querier(gomock.Any()).Return(nil).AnyTimes()
+			mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
 			// ReadStartingWithUser is deliberately not stubbed: the bottom-up recursive
 			// strategy must never run for this model, so a call there fails the test.
 

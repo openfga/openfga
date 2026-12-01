@@ -46,8 +46,11 @@ var tupleColumns = []string{
 
 // Datastore provides a SQLite based implementation of [storage.OpenFGADatastore].
 type Datastore struct {
-	stbl                   sq.StatementBuilderType
-	db                     *sql.DB
+	stbl sq.StatementBuilderType
+	db   *sql.DB
+	// memConn pins one connection open for an in-memory database so the shared in-memory db is not
+	// discarded when the pool trims idle connections. It is nil for file-backed databases.
+	memConn                *sql.Conn
 	dbInfo                 *sqlcommon.DBInfo
 	logger                 logger.Logger
 	dbStatsCollector       prometheus.Collector
@@ -59,61 +62,88 @@ type Datastore struct {
 // Ensures that SQLite implements the OpenFGADatastore interface.
 var _ storage.OpenFGADatastore = (*Datastore)(nil)
 
-// PrepareDSN Prepare a raw DSN from config for use with SQLite, specifying defaults for journal mode and busy timeout.
+// IsInMemory reports whether uri selects an in-memory SQLite database (bare ":memory:",
+// "file::memory:", or any URI carrying "mode=memory").
+func IsInMemory(uri string) bool {
+	base, rawQuery, _ := strings.Cut(uri, "?")
+	if base == ":memory:" || base == "file::memory:" {
+		return true
+	}
+	q, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return false
+	}
+	return q.Get("mode") == "memory"
+}
+
+// PrepareDSN applies SQLite defaults (busy timeout, transaction locking). File-backed databases add
+// WAL journaling; in-memory databases instead use shared cache so pooled connections see one
+// database, skip WAL (it needs a file), and a bare ":memory:" gets a unique shared name.
 func PrepareDSN(uri string) (string, error) {
-	// Set journal mode and busy timeout pragmas if not specified.
-	query := url.Values{}
-	var err error
-
-	if i := strings.Index(uri, "?"); i != -1 {
-		query, err = url.ParseQuery(uri[i+1:])
-		if err != nil {
-			return uri, fmt.Errorf("error parsing dsn: %w", err)
-		}
-
-		uri = uri[:i]
+	base, rawQuery, _ := strings.Cut(uri, "?")
+	query, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return uri, fmt.Errorf("error parsing dsn: %w", err)
 	}
 
-	foundJournalMode := false
-	foundBusyTimeout := false
-	for _, val := range query["_pragma"] {
-		if strings.HasPrefix(val, "journal_mode") {
-			foundJournalMode = true
-		} else if strings.HasPrefix(val, "busy_timeout") {
-			foundBusyTimeout = true
+	if IsInMemory(uri) {
+		if base == ":memory:" || base == "" || base == "file::memory:" {
+			base = "file:openfga_mem_" + ulid.Make().String()
 		}
-	}
-
-	if !foundJournalMode {
+		query.Set("mode", "memory")
+		query.Set("cache", "shared")
+	} else if !hasPragma(query, "journal_mode") {
 		query.Add("_pragma", "journal_mode(WAL)")
 	}
-	if !foundBusyTimeout {
+
+	if !hasPragma(query, "busy_timeout") {
 		query.Add("_pragma", "busy_timeout(100)")
 	}
-
-	// Set transaction mode to immediate if not specified
 	if !query.Has("_txlock") {
 		query.Set("_txlock", "immediate")
 	}
 
-	uri += "?" + query.Encode()
+	return base + "?" + query.Encode(), nil
+}
 
-	return uri, nil
+func hasPragma(query url.Values, name string) bool {
+	for _, val := range query["_pragma"] {
+		if strings.HasPrefix(val, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // New creates a new [Datastore] storage.
 func New(uri string, cfg *sqlcommon.Config) (*Datastore, error) {
-	uri, err := PrepareDSN(uri)
+	dsn, err := PrepareDSN(uri)
 	if err != nil {
 		return nil, err
 	}
 
-	db, err := sql.Open("sqlite", uri)
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("initialize sqlite connection: %w", err)
 	}
 
-	return NewWithDB(db, cfg)
+	ds, err := NewWithDB(db, cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	if IsInMemory(dsn) {
+		// Pin one connection so the shared in-memory database survives pool churn for the
+		// datastore's lifetime; Close releases it.
+		conn, err := db.Conn(context.Background())
+		if err != nil {
+			ds.Close()
+			return nil, fmt.Errorf("pin in-memory sqlite connection: %w", err)
+		}
+		ds.memConn = conn
+	}
+
+	return ds, nil
 }
 
 // NewWithDB creates a new [Datastore] storage with the provided database connection.
@@ -141,15 +171,18 @@ func NewWithDB(db *sql.DB, cfg *sqlcommon.Config) (*Datastore, error) {
 	}, nil
 }
 
-// Querier see [storage.RelationshipTupleReader].Querier.
-func (s *Datastore) Querier(_ openfgav1.ConsistencyPreference) adapter.Querier {
-	return sqliteadapter.New(s.db)
+// Resolver see [storage.RelationshipTupleReader].Resolver.
+func (s *Datastore) Resolver(_ openfgav1.ConsistencyPreference) adapter.Resolver {
+	return sqliteadapter.NewAdapter(s.db)
 }
 
 // Close see [storage.OpenFGADatastore].Close.
 func (s *Datastore) Close() {
 	if s.dbStatsCollector != nil {
 		prometheus.Unregister(s.dbStatsCollector)
+	}
+	if s.memConn != nil {
+		_ = s.memConn.Close()
 	}
 	_ = s.db.Close()
 }
