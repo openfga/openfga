@@ -17,6 +17,8 @@ The subject of a direct edge lives on the node: `RewriteThis` and
 w1 := Subproblem{
 	ObjectType:     "document",
 	ObjectRelation: "viewer",
+	Weight: 1,
+	HasConditions: false,
 	Rewrite: []RewriteNode{
 		{Kind: RewriteExclusion, Children: []int32{1, 4}},
 		{Kind: RewriteIntersection, Children: []int32{2, 3}},
@@ -36,6 +38,8 @@ assignable types are sibling `RewriteThis` nodes under a union.
 w1Wildcard := Subproblem{
 	ObjectType:     "document",
 	ObjectRelation: "viewer",
+	Weight: 1,
+	HasConditions: false,
 	Rewrite: []RewriteNode{
 		// 0 (root): This@[user] OR This@[user:*]
 		{Kind: RewriteUnion, Children: []int32{1, 2}},
@@ -57,6 +61,8 @@ expression evaluated on `(SubjectType, SubjectRelation)`.
 w2TTU := Subproblem{
 	ObjectType:     "document",
 	ObjectRelation: "viewer",
+	Weight: 2,
+	HasConditions: false,
 	Rewrite: []RewriteNode{
 		// 0 (root): document#parent -> group#member -> node 1
 		{
@@ -85,6 +91,8 @@ w2TTU := Subproblem{
 w2Userset := Subproblem{
 	ObjectType:     "document",
 	ObjectRelation: "viewer",
+	Weight: 2,
+	HasConditions: false,
 	Rewrite: []RewriteNode{
 		// 0 (root): document#viewer@[group#member] -> node 1
 		{
