@@ -3,6 +3,7 @@ package check
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -7742,6 +7743,161 @@ func TestCheck_LogicalDirectGroupingOperand(t *testing.T) {
 			res, err := resolver.ResolveCheck(context.Background(), req)
 			require.NoError(t, err, "ResolveCheck must not fail for a valid model/tuple")
 			require.True(t, res.GetAllowed())
+		})
+	}
+}
+
+// spyGroupStrategy records the operator and size of every group handed to it, then delegates.
+type spyGroupStrategy struct {
+	inner GroupStrategy
+	mu    sync.Mutex
+	calls []string
+}
+
+func (s *spyGroupStrategy) ExecuteOperator(ctx context.Context, req *Request, edge *LogicalEdge) (*Response, error) {
+	s.mu.Lock()
+	s.calls = append(s.calls, fmt.Sprintf("%s/%d", edge.Operator, len(edge.Edges)))
+	s.mu.Unlock()
+	return s.inner.ExecuteOperator(ctx, req, edge)
+}
+
+// TestCheck_WeightOneGroupsHandedToStrategy asserts which groups reach the GroupStrategy, in the
+// form "<operator>/<number of edges>". Once a weight-1 group is handed to a strategy, operators
+// nested inside it are resolved as single edges and are not handed to a strategy again, while a
+// dispatched subproblem (viewer from parent) still builds its own group.
+func TestCheck_WeightOneGroupsHandedToStrategy(t *testing.T) {
+	tests := []struct {
+		name     string
+		dsl      string
+		tuples   []*openfgav1.TupleKey
+		expected bool
+		groups   []string
+	}{
+		{
+			// both operands are weight-1: the strategy receives the intersection itself
+			name: "weight_one_intersection",
+			dsl: `
+				model
+				  schema 1.1
+				type user
+				type document
+				  relations
+				    define rel2: [user]
+				    define rel3: [user]
+				    define rel1: rel2 and rel3`,
+			tuples: []*openfgav1.TupleKey{
+				tuple.NewTupleKey("document:1", "rel2", "user:maria"),
+				tuple.NewTupleKey("document:1", "rel3", "user:maria"),
+			},
+			expected: true,
+			groups:   []string{"intersection/2"},
+		},
+		{
+			name: "nested_intersection_inside_weight_one_union",
+			dsl: `
+				model
+				  schema 1.1
+				type user
+				type document
+				  relations
+				    define rel2: [user]
+				    define rel3: [user]
+				    define rel1: ([user] and rel2) or rel3`,
+			tuples: []*openfgav1.TupleKey{
+				tuple.NewTupleKey("document:1", "rel1", "user:maria"),
+				tuple.NewTupleKey("document:1", "rel2", "user:maria"),
+			},
+			expected: true,
+			groups:   []string{"union/2"},
+		},
+		{
+			name: "nested_exclusion_inside_weight_one_union",
+			dsl: `
+				model
+				  schema 1.1
+				type user
+				type document
+				  relations
+				    define rel2: [user]
+				    define rel3: [user]
+				    define rel1: ([user] but not rel2) or rel3`,
+			tuples: []*openfgav1.TupleKey{
+				tuple.NewTupleKey("document:1", "rel1", "user:maria"),
+			},
+			expected: true,
+			groups:   []string{"union/2"},
+		},
+		{
+			// the nested intersection is evaluated (and false), so the answer comes from the TTU
+			name: "weight_two_sibling_builds_its_own_group",
+			dsl: `
+				model
+				  schema 1.1
+				type user
+				type folder
+				  relations
+				    define editor: [user]
+				    define viewer: [user] or editor
+				type document
+				  relations
+				    define parent: [folder]
+				    define rel2: [user]
+				    define rel3: [user]
+				    define rel1: ([user] and rel2) or rel3 or viewer from parent`,
+			tuples: []*openfgav1.TupleKey{
+				tuple.NewTupleKey("document:1", "rel1", "user:maria"),
+				tuple.NewTupleKey("document:1", "parent", "folder:1"),
+				tuple.NewTupleKey("folder:1", "editor", "user:maria"),
+			},
+			expected: true,
+			groups:   []string{"union/2", "union/2"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mg, err := modelgraph.New(testutils.MustTransformDSLToProtoWithID(tt.dsl))
+			require.NoError(t, err)
+
+			ds := memory.New()
+			storeID := ulid.Make().String()
+			require.NoError(t, ds.Write(context.Background(), storeID, nil, tt.tuples))
+
+			// edge strategies always run the default plan, so a userset/TTU dispatches its subproblem
+			// back through ResolveUnion instead of the weight2 bottom-up strategy.
+			ctrl := gomock.NewController(t)
+			selector := mocks.NewMockSelector(ctrl)
+			selector.EXPECT().Select(gomock.Any()).DoAndReturn(func(candidates map[string]*planner.PlanConfig) *planner.PlanConfig {
+				return candidates[DefaultStrategyName]
+			}).AnyTimes()
+			selector.EXPECT().UpdateStats(gomock.Any(), gomock.Any()).AnyTimes()
+			mockPlanner := mocks.NewMockManager(ctrl)
+			mockPlanner.EXPECT().GetPlanSelector(gomock.Any()).Return(selector).AnyTimes()
+
+			resolver := New(Config{
+				Model:            mg,
+				Datastore:        ds,
+				Cache:            storage.NewNoopCache(),
+				Planner:          mockPlanner,
+				ConcurrencyLimit: 10,
+			})
+			spy := &spyGroupStrategy{inner: resolver.groupStrategies[DefaultStrategyName]}
+			resolver.groupStrategies = map[string]GroupStrategy{DefaultStrategyName: spy}
+
+			req, err := NewRequest(RequestParams{
+				StoreID:  storeID,
+				Model:    mg,
+				TupleKey: tuple.NewTupleKey("document:1", "rel1", "user:maria"),
+			})
+			require.NoError(t, err)
+
+			res, err := resolver.ResolveCheck(context.Background(), req)
+			require.NoError(t, err)
+			require.Equal(t, tt.expected, res.GetAllowed())
+
+			spy.mu.Lock()
+			defer spy.mu.Unlock()
+			require.ElementsMatch(t, tt.groups, spy.calls)
 		})
 	}
 }
