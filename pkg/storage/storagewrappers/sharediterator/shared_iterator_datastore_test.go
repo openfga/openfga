@@ -1932,10 +1932,10 @@ func TestSharedIterator_ManyTuples(t *testing.T) {
 	})
 }
 
-// A cancelled first caller must not leak its context error to concurrent callers sharing
-// the same iterator: the producer runs with the first caller's context, and every caller
-// waiting on it receives the producer's error.
-func TestSharedIteratorDatastore_ProducerCancellationDoesNotLeak(t *testing.T) {
+// The producer of a shared storage item runs with the context of whichever caller created
+// it, and every caller sharing the item receives the producer's error. These tests cover
+// how that error is surfaced to each caller and how the item is cleaned up.
+func TestSharedIteratorDatastore_ProducerError(t *testing.T) {
 	t.Cleanup(func() {
 		goleak.VerifyNone(t)
 	})
@@ -1953,54 +1953,43 @@ func TestSharedIteratorDatastore_ProducerCancellationDoesNotLeak(t *testing.T) {
 		UserFilter: []*openfgav1.ObjectRelation{{Object: "user:1"}},
 	}
 
-	tests := []struct {
-		name   string
-		expect func(m *mocks.MockOpenFGADatastore, first func(ctx context.Context) error)
+	operations := []struct {
+		name string
+		// items returns the map of the storage that holds items for this operation.
+		items func(s *Storage) *sync.Map
+		key   any
+		// expect records one call to the inner datastore for this operation.
+		expect func(m *mocks.MockOpenFGADatastore) *gomock.Call
 		read   func(ctx context.Context, ds *IteratorDatastore) (storage.TupleIterator, error)
 	}{
 		{
-			name: "Read",
-			expect: func(m *mocks.MockOpenFGADatastore, first func(ctx context.Context) error) {
-				gomock.InOrder(
-					m.EXPECT().Read(gomock.Any(), storeID, readFilter, storage.ReadOptions{}).
-						DoAndReturn(func(ctx context.Context, _ string, _ storage.ReadFilter, _ storage.ReadOptions) (storage.TupleIterator, error) {
-							return nil, first(ctx)
-						}),
-					m.EXPECT().Read(gomock.Any(), storeID, readFilter, storage.ReadOptions{}).
-						Return(storage.NewStaticTupleIterator(tuples), nil),
-				)
+			name:  "Read",
+			items: func(s *Storage) *sync.Map { return &s.read },
+			key:   storage.ReadKey(storeID, readFilter),
+			expect: func(m *mocks.MockOpenFGADatastore) *gomock.Call {
+				return m.EXPECT().Read(gomock.Any(), storeID, readFilter, storage.ReadOptions{})
 			},
 			read: func(ctx context.Context, ds *IteratorDatastore) (storage.TupleIterator, error) {
 				return ds.Read(ctx, storeID, readFilter, storage.ReadOptions{})
 			},
 		},
 		{
-			name: "ReadUsersetTuples",
-			expect: func(m *mocks.MockOpenFGADatastore, first func(ctx context.Context) error) {
-				gomock.InOrder(
-					m.EXPECT().ReadUsersetTuples(gomock.Any(), storeID, usersetFilter, storage.ReadUsersetTuplesOptions{}).
-						DoAndReturn(func(ctx context.Context, _ string, _ storage.ReadUsersetTuplesFilter, _ storage.ReadUsersetTuplesOptions) (storage.TupleIterator, error) {
-							return nil, first(ctx)
-						}),
-					m.EXPECT().ReadUsersetTuples(gomock.Any(), storeID, usersetFilter, storage.ReadUsersetTuplesOptions{}).
-						Return(storage.NewStaticTupleIterator(tuples), nil),
-				)
+			name:  "ReadUsersetTuples",
+			items: func(s *Storage) *sync.Map { return &s.rut },
+			key:   storage.ReadUsersetTuplesKey(storeID, usersetFilter),
+			expect: func(m *mocks.MockOpenFGADatastore) *gomock.Call {
+				return m.EXPECT().ReadUsersetTuples(gomock.Any(), storeID, usersetFilter, storage.ReadUsersetTuplesOptions{})
 			},
 			read: func(ctx context.Context, ds *IteratorDatastore) (storage.TupleIterator, error) {
 				return ds.ReadUsersetTuples(ctx, storeID, usersetFilter, storage.ReadUsersetTuplesOptions{})
 			},
 		},
 		{
-			name: "ReadStartingWithUser",
-			expect: func(m *mocks.MockOpenFGADatastore, first func(ctx context.Context) error) {
-				gomock.InOrder(
-					m.EXPECT().ReadStartingWithUser(gomock.Any(), storeID, startingWithUserFilter, storage.ReadStartingWithUserOptions{}).
-						DoAndReturn(func(ctx context.Context, _ string, _ storage.ReadStartingWithUserFilter, _ storage.ReadStartingWithUserOptions) (storage.TupleIterator, error) {
-							return nil, first(ctx)
-						}),
-					m.EXPECT().ReadStartingWithUser(gomock.Any(), storeID, startingWithUserFilter, storage.ReadStartingWithUserOptions{}).
-						Return(storage.NewStaticTupleIterator(tuples), nil),
-				)
+			name:  "ReadStartingWithUser",
+			items: func(s *Storage) *sync.Map { return &s.rswu },
+			key:   storage.ReadStartingWithUserKey(storeID, startingWithUserFilter),
+			expect: func(m *mocks.MockOpenFGADatastore) *gomock.Call {
+				return m.EXPECT().ReadStartingWithUser(gomock.Any(), storeID, startingWithUserFilter, storage.ReadStartingWithUserOptions{})
 			},
 			read: func(ctx context.Context, ds *IteratorDatastore) (storage.TupleIterator, error) {
 				return ds.ReadStartingWithUser(ctx, storeID, startingWithUserFilter, storage.ReadStartingWithUserOptions{})
@@ -2008,52 +1997,120 @@ func TestSharedIteratorDatastore_ProducerCancellationDoesNotLeak(t *testing.T) {
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			mockController := gomock.NewController(t)
-			defer mockController.Finish()
-			mockDatastore := mocks.NewMockOpenFGADatastore(mockController)
-			ds := NewSharedIteratorDatastore(mockDatastore, NewSharedIteratorDatastoreStorage(),
-				WithSharedIteratorDatastoreLogger(logger.NewNoopLogger()))
+	for _, op := range operations {
+		t.Run(op.name, func(t *testing.T) {
+			setup := func(t *testing.T) (*mocks.MockOpenFGADatastore, *Storage, *IteratorDatastore) {
+				mockController := gomock.NewController(t)
+				t.Cleanup(mockController.Finish)
+				mockDatastore := mocks.NewMockOpenFGADatastore(mockController)
+				internalStorage := NewSharedIteratorDatastoreStorage()
+				ds := NewSharedIteratorDatastore(mockDatastore, internalStorage,
+					WithSharedIteratorDatastoreLogger(logger.NewNoopLogger()))
+				return mockDatastore, internalStorage, ds
+			}
 
-			// The first caller's read blocks until its context is cancelled, like a
-			// BoundedTupleReader waiting for a concurrency slot.
-			entered := make(chan struct{})
-			tt.expect(mockDatastore, func(ctx context.Context) error {
-				close(entered)
-				<-ctx.Done()
-				return ctx.Err()
+			// A caller that joins an item whose producer failed with another caller's
+			// context error must read directly instead of returning that error.
+			for _, producerErr := range []error{context.Canceled, context.DeadlineExceeded} {
+				t.Run("other_callers_"+producerErr.Error()+"_is_bypassed", func(t *testing.T) {
+					mockDatastore, internalStorage, ds := setup(t)
+					op.items(internalStorage).Store(op.key, &storageItem{
+						producer: func() (*sharedIterator, error) { return nil, producerErr },
+					})
+					op.expect(mockDatastore).Return(storage.NewStaticTupleIterator(tuples), nil)
+
+					iter, err := op.read(context.Background(), ds)
+					require.NoError(t, err)
+					defer iter.Stop()
+					tk, err := iter.Next(context.Background())
+					require.NoError(t, err)
+					require.Equal(t, tuples[0].GetKey().GetObject(), tk.GetKey().GetObject())
+				})
+			}
+
+			// A caller whose own context has ended must get its own context error, not
+			// the context error of the caller that ran the producer.
+			t.Run("own_context_error_is_returned", func(t *testing.T) {
+				cases := []struct {
+					name        string
+					ctx         func() (context.Context, context.CancelFunc)
+					producerErr error
+					want        error
+				}{
+					{
+						name: "deadline_exceeded_while_producer_cancelled",
+						ctx: func() (context.Context, context.CancelFunc) {
+							return context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+						},
+						producerErr: context.Canceled,
+						want:        context.DeadlineExceeded,
+					},
+					{
+						name: "cancelled_while_producer_deadline_exceeded",
+						ctx: func() (context.Context, context.CancelFunc) {
+							ctx, cancel := context.WithCancel(context.Background())
+							cancel()
+							return ctx, cancel
+						},
+						producerErr: context.DeadlineExceeded,
+						want:        context.Canceled,
+					},
+				}
+				for _, tc := range cases {
+					t.Run(tc.name, func(t *testing.T) {
+						_, internalStorage, ds := setup(t)
+						op.items(internalStorage).Store(op.key, &storageItem{
+							producer: func() (*sharedIterator, error) { return nil, tc.producerErr },
+						})
+
+						ctx, cancel := tc.ctx()
+						defer cancel()
+						_, err := op.read(ctx, ds)
+						require.ErrorIs(t, err, tc.want)
+						require.NotErrorIs(t, err, tc.producerErr)
+					})
+				}
 			})
 
-			firstCtx, cancelFirst := context.WithCancel(context.Background())
-			firstErr := make(chan error, 1)
-			go func() {
-				_, err := tt.read(firstCtx, ds)
-				firstErr <- err
-			}()
-			<-entered
+			// A failed creation removes the item from the map and must release its
+			// slot in the item counter, or failures eventually exhaust the limit.
+			t.Run("failed_creation_releases_counter_slot", func(t *testing.T) {
+				cases := []struct {
+					name string
+					ctx  func() (context.Context, context.CancelFunc)
+					err  error
+				}{
+					{
+						name: "datastore_error",
+						ctx: func() (context.Context, context.CancelFunc) {
+							return context.WithCancel(context.Background())
+						},
+						err: errors.New("boom"),
+					},
+					{
+						name: "creator_cancelled",
+						ctx: func() (context.Context, context.CancelFunc) {
+							ctx, cancel := context.WithCancel(context.Background())
+							cancel()
+							return ctx, cancel
+						},
+						err: context.Canceled,
+					},
+				}
+				for _, tc := range cases {
+					t.Run(tc.name, func(t *testing.T) {
+						mockDatastore, internalStorage, ds := setup(t)
+						op.expect(mockDatastore).Return(nil, tc.err)
 
-			type result struct {
-				iter storage.TupleIterator
-				err  error
-			}
-			second := make(chan result, 1)
-			go func() {
-				iter, err := tt.read(context.Background(), ds)
-				second <- result{iter, err}
-			}()
-			// Give the second caller time to join the in-flight shared item.
-			time.Sleep(50 * time.Millisecond)
-			cancelFirst()
-
-			require.ErrorIs(t, <-firstErr, context.Canceled)
-
-			got := <-second
-			require.NoError(t, got.err)
-			defer got.iter.Stop()
-			tk, err := got.iter.Next(context.Background())
-			require.NoError(t, err)
-			require.Equal(t, tuples[0].GetKey().GetObject(), tk.GetKey().GetObject())
+						ctx, cancel := tc.ctx()
+						defer cancel()
+						_, err := op.read(ctx, ds)
+						require.ErrorIs(t, err, tc.err)
+						require.Equal(t, 0, length(op.items(internalStorage)))
+						require.Equal(t, int64(0), internalStorage.ctr.Load())
+					})
+				}
+			})
 		})
 	}
 }

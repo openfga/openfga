@@ -149,12 +149,23 @@ func (s *storageItem) unwrap() (*sharedIterator, bool, error) {
 	return clone, created, s.err
 }
 
-// isOtherCallersContextError reports whether err, returned by unwrap, is a context error that
-// belongs to a different caller. The producer runs with the context of whichever caller
-// created the storage item, and every concurrent caller receives its error; if that context
-// ended while ctx is still live, the caller should read without the shared iterator instead.
-func isOtherCallersContextError(ctx context.Context, err error) bool {
-	return ctx.Err() == nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
+// callerError maps an error returned by unwrap to the error this caller should see. The
+// producer runs with the context of whichever caller created the storage item, and every
+// concurrent caller receives its error. A context error that is not this caller's own is
+// replaced: if ctx is still live, bypass is true and the caller should read without the
+// shared iterator; if ctx has ended, the caller gets its own ctx.Err().
+func callerError(ctx context.Context, err error) (callerErr error, bypass bool) {
+	if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		return err, false
+	}
+	ctxErr := ctx.Err()
+	if ctxErr == nil {
+		return nil, true
+	}
+	if errors.Is(err, ctxErr) {
+		return err, false
+	}
+	return ctxErr, false
 }
 
 type DatastoreStorageOpt func(*Storage)
@@ -320,12 +331,14 @@ func (sf *IteratorDatastore) ReadStartingWithUser(
 	// If this is the first time the iterator is accessed, it will call the producer function to create a new iterator.
 	it, created, err := item.unwrap()
 	if err != nil {
-		sf.internalStorage.rswu.CompareAndDelete(cacheKey, newStorageItem)
-		if isOtherCallersContextError(ctx, err) {
-			sharedIteratorBypassed.WithLabelValues(storage.OperationReadStartingWithUser).Inc()
-			return sf.RelationshipTupleReader.ReadStartingWithUser(ctx, store, filter, options)
+		if sf.internalStorage.rswu.CompareAndDelete(cacheKey, newStorageItem) {
+			sf.internalStorage.ctr.Add(-1)
 		}
-		return nil, err
+		if callerErr, bypass := callerError(ctx, err); !bypass {
+			return nil, callerErr
+		}
+		sharedIteratorBypassed.WithLabelValues(storage.OperationReadStartingWithUser).Inc()
+		return sf.RelationshipTupleReader.ReadStartingWithUser(ctx, store, filter, options)
 	}
 
 	// If the iterator is nil, we will fall back to the inner RelationshipTupleReader.
@@ -405,12 +418,14 @@ func (sf *IteratorDatastore) ReadUsersetTuples(
 	// If this is the first time the iterator is accessed, it will call the producer function to create a new iterator.
 	it, created, err := item.unwrap()
 	if err != nil {
-		sf.internalStorage.rut.CompareAndDelete(cacheKey, newStorageItem)
-		if isOtherCallersContextError(ctx, err) {
-			sharedIteratorBypassed.WithLabelValues(storage.OperationReadUsersetTuples).Inc()
-			return sf.RelationshipTupleReader.ReadUsersetTuples(ctx, store, filter, options)
+		if sf.internalStorage.rut.CompareAndDelete(cacheKey, newStorageItem) {
+			sf.internalStorage.ctr.Add(-1)
 		}
-		return nil, err
+		if callerErr, bypass := callerError(ctx, err); !bypass {
+			return nil, callerErr
+		}
+		sharedIteratorBypassed.WithLabelValues(storage.OperationReadUsersetTuples).Inc()
+		return sf.RelationshipTupleReader.ReadUsersetTuples(ctx, store, filter, options)
 	}
 
 	// If the iterator is nil, we will fall back to the inner RelationshipTupleReader.
@@ -488,12 +503,14 @@ func (sf *IteratorDatastore) Read(
 	// If this is the first time the iterator is accessed, it will call the producer function to create a new iterator.
 	it, created, err := item.unwrap()
 	if err != nil {
-		sf.internalStorage.read.CompareAndDelete(cacheKey, newStorageItem)
-		if isOtherCallersContextError(ctx, err) {
-			sharedIteratorBypassed.WithLabelValues(storage.OperationRead).Inc()
-			return sf.RelationshipTupleReader.Read(ctx, store, filter, options)
+		if sf.internalStorage.read.CompareAndDelete(cacheKey, newStorageItem) {
+			sf.internalStorage.ctr.Add(-1)
 		}
-		return nil, err
+		if callerErr, bypass := callerError(ctx, err); !bypass {
+			return nil, callerErr
+		}
+		sharedIteratorBypassed.WithLabelValues(storage.OperationRead).Inc()
+		return sf.RelationshipTupleReader.Read(ctx, store, filter, options)
 	}
 
 	// If the iterator is nil, we will fall back to the inner RelationshipTupleReader.
