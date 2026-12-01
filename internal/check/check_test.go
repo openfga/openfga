@@ -436,7 +436,7 @@ func TestGatherLogicalEdges(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, edges, tt.numEdges)
 
-			require.ElementsMatch(t, tt.expected, describe(t, resolver.GatherLogicalEdges(req, node, edges)))
+			require.ElementsMatch(t, tt.expected, describe(t, resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, edges)))
 		})
 	}
 
@@ -465,7 +465,7 @@ func TestGatherLogicalEdges(t *testing.T) {
 		node, ok := mg.GetNodeByID("document#viewer")
 		require.True(t, ok)
 
-		require.Empty(t, resolver.GatherLogicalEdges(req, node, nil))
+		require.Empty(t, resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, nil))
 	})
 
 	t.Run("recursive_flatten_groups_same_weight_one_edges", func(t *testing.T) {
@@ -580,7 +580,7 @@ func TestResolveUnionEdges(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, ok)
 
-		logicalEdges := resolver.GatherLogicalEdges(req, node, edges)
+		logicalEdges := resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, edges)
 
 		res, err := resolver.ResolveUnionEdges(context.Background(), req, logicalEdges, nil)
 		require.NoError(t, err)
@@ -633,7 +633,7 @@ func TestResolveUnionEdges(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, ok)
 
-		logicalEdges := resolver.GatherLogicalEdges(req, node, edges)
+		logicalEdges := resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, edges)
 
 		res, err := resolver.ResolveUnionEdges(context.Background(), req, logicalEdges, nil)
 		require.NoError(t, err)
@@ -686,7 +686,7 @@ func TestResolveUnionEdges(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, ok)
 
-		logicalEdges := resolver.GatherLogicalEdges(req, node, edges)
+		logicalEdges := resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, edges)
 
 		res, err := resolver.ResolveUnionEdges(context.Background(), req, logicalEdges, nil)
 		require.Error(t, err)
@@ -750,7 +750,7 @@ func TestResolveUnionEdges(t *testing.T) {
 			ConcurrencyLimit: 10,
 		})
 
-		logicalEdges := resolver.GatherLogicalEdges(req, node, edges)
+		logicalEdges := resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, edges)
 
 		res, err := resolver.ResolveUnionEdges(ctx, req, logicalEdges, nil)
 		require.Error(t, err)
@@ -904,7 +904,7 @@ func TestResolveUnionEdges(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, edges, 1)
 
-		logicalEdges := resolver.GatherLogicalEdges(req, node, edges)
+		logicalEdges := resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, edges)
 
 		res, err := resolver.ResolveUnionEdges(context.Background(), req, logicalEdges, nil)
 		require.NoError(t, err)
@@ -953,7 +953,7 @@ func TestResolveUnionEdges(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, edges)
 
-		logicalEdges := resolver.GatherLogicalEdges(req, node, edges)
+		logicalEdges := resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, edges)
 
 		res, err := resolver.ResolveUnionEdges(context.Background(), req, logicalEdges, nil)
 		require.NoError(t, err)
@@ -1018,7 +1018,7 @@ func TestResolveUnionEdges(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 
-		logicalEdges := resolver.GatherLogicalEdges(req, node, edges)
+		logicalEdges := resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, edges)
 
 		_, err = resolver.ResolveUnionEdges(ctx, req, logicalEdges, nil)
 		require.ErrorIs(t, err, context.Canceled)
@@ -1572,7 +1572,7 @@ func TestResolveIntersection(t *testing.T) {
 
 				edges, ok := mg.GetEdgesFromNode(node)
 				require.True(t, ok)
-				logicalEdges := resolver.GatherLogicalEdges(req, node, edges)
+				logicalEdges := resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.IntersectionOperator, edges)
 				require.Len(t, logicalEdges, 2)
 				require.NotNil(t, logicalEdges[0].Node)
 				require.Len(t, logicalEdges[0].Edges, 2)
@@ -2230,7 +2230,7 @@ func TestResolveExclusion(t *testing.T) {
 
 				mockGroupStrategy := NewMockGroupStrategy(ctrl)
 				mockGroupStrategy.EXPECT().
-					Exclusion(gomock.Any(), gomock.Any(), &LogicalEdge{Node: exclusionNode, Edges: exclusionEdges}).
+					ExecuteOperator(gomock.Any(), gomock.Any(), &LogicalEdge{Node: exclusionNode, Operator: authzGraph.ExclusionOperator, Edges: exclusionEdges}).
 					Return(tt.res, tt.err).Times(1)
 
 				resolver := New(Config{

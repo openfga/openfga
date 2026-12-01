@@ -41,20 +41,21 @@ func NewDefault(model *modelgraph.AuthorizationModelGraph, resolver CheckResolve
 var _ GroupStrategy = (*DefaultStrategy)(nil)
 var _ EdgeStrategy = (*DefaultStrategy)(nil)
 
-func (s *DefaultStrategy) Union(ctx context.Context, req *Request, edge *LogicalEdge) (*Response, error) {
+// ExecuteOperator explodes the group into single-edge LogicalEdges and combines them with the
+// group's Operator.
+func (s *DefaultStrategy) ExecuteOperator(ctx context.Context, req *Request, edge *LogicalEdge) (*Response, error) {
 	edges := edge.Explode()
-	// nil visited: a group LogicalEdge holds only weight-1 edges, which are never cyclic or recursive.
-	return s.resolver.ResolveUnionEdges(ctx, req, edges, nil)
-}
-
-func (s *DefaultStrategy) Intersection(ctx context.Context, req *Request, edge *LogicalEdge) (*Response, error) {
-	edges := edge.Explode()
-	return s.resolver.ResolveIntersectionEdges(ctx, req, edges)
-}
-
-func (s *DefaultStrategy) Exclusion(ctx context.Context, req *Request, edge *LogicalEdge) (*Response, error) {
-	edges := edge.Explode()
-	return s.resolver.ResolveExclusionEdges(ctx, req, edges)
+	switch edge.Operator {
+	case graph.UnionOperator:
+		// nil visited: a group LogicalEdge holds only weight-1 edges, which are never cyclic or recursive.
+		return s.resolver.ResolveUnionEdges(ctx, req, edges, nil)
+	case graph.IntersectionOperator:
+		return s.resolver.ResolveIntersectionEdges(ctx, req, edges)
+	case graph.ExclusionOperator:
+		return s.resolver.ResolveExclusionEdges(ctx, req, edges)
+	default:
+		return nil, ErrPanicRequest
+	}
 }
 
 // defaultUserset will check userset path.

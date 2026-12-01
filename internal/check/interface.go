@@ -20,11 +20,9 @@ type CheckResolver interface {
 	ResolveExclusionEdges(context.Context, *Request, []LogicalEdge) (*Response, error)
 }
 
-// GroupStrategy resolves a group LogicalEdge (edges bundled under one operator node) as a set operation.
+// GroupStrategy resolves a group LogicalEdge by applying its Operator to its Edges.
 type GroupStrategy interface {
-	Union(context.Context, *Request, *LogicalEdge) (*Response, error)
-	Intersection(context.Context, *Request, *LogicalEdge) (*Response, error)
-	Exclusion(context.Context, *Request, *LogicalEdge) (*Response, error)
+	ExecuteOperator(context.Context, *Request, *LogicalEdge) (*Response, error)
 }
 
 // EdgeStrategy resolves a single userset or TTU edge by expanding its tuples.
