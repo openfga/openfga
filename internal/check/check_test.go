@@ -1169,7 +1169,7 @@ func TestResolveLogicalEdge_SQLOptimizationsFlag(t *testing.T) {
 		defaultStrategy := NewMockGroupStrategy(ctrl)
 		sqlStrategy := NewMockGroupStrategy(ctrl)
 
-		defaultStrategy.EXPECT().Union(gomock.Any(), gomock.Any(), gomock.Any()).Return(&Response{Allowed: true}, nil).Times(1)
+		defaultStrategy.EXPECT().ExecuteOperator(gomock.Any(), gomock.Any(), gomock.Any()).Return(&Response{Allowed: true}, nil).Times(1)
 
 		resolver := New(Config{
 			Model:                   mg,
@@ -1221,7 +1221,7 @@ func TestResolveLogicalEdge_SQLOptimizationsFlag(t *testing.T) {
 		defaultStrategy := NewMockGroupStrategy(ctrl)
 		sqlStrategy := NewMockGroupStrategy(ctrl)
 
-		sqlStrategy.EXPECT().Union(gomock.Any(), gomock.Any(), gomock.Any()).Return(&Response{Allowed: true}, nil).Times(1)
+		sqlStrategy.EXPECT().ExecuteOperator(gomock.Any(), gomock.Any(), gomock.Any()).Return(&Response{Allowed: true}, nil).Times(1)
 
 		resolver := New(Config{
 			Model:                   mg,

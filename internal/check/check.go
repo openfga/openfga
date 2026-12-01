@@ -427,10 +427,13 @@ func weightOnePlanDecided(ctx context.Context, req *Request) bool {
 	return decided != nil && decided == req
 }
 
-// canGroupWeightOne reports whether group LogicalEdges can be built.
+// canGroupWeightOne reports whether group LogicalEdges can be built. Groups only exist to feed the
+// SQL strategy, so they are built only when that strategy is enabled and the datastore exposes a
+// resolver, and never inside an already-decided weight-1 plan.
 func (r *Resolver) canGroupWeightOne(ctx context.Context, req *Request) bool {
-	// TODO: add r.sqlOptimizationsEnabled && r.datastore.Resolver(req.GetConsistency()) != nil after SQL strategy is added
-	return !weightOnePlanDecided(ctx, req)
+	return r.sqlOptimizationsEnabled &&
+		r.datastore.Resolver(req.GetConsistency()) != nil &&
+		!weightOnePlanDecided(ctx, req)
 }
 
 // GatherLogicalEdges returns the LogicalEdges.
@@ -1023,28 +1026,28 @@ func (r *Resolver) ResolveLogicalEdge(ctx context.Context, req *Request, logical
 		return nil, ErrInvalidLogicalEdge
 	}
 
-	// TODO: always take this path for now, update after SQL strategy is added
-	if true {
-		// the default plan covers the whole weight-1 subtree, so nested weight-1 operators are
-		// resolved as single edges and never grouped (or planned) again.
-		ctx = withWeightOnePlanDecided(ctx, req)
-		return r.groupStrategies[DefaultPlan.Name].ExecuteOperator(ctx, req, logicalEdge)
+	// ctx is marked so nested weight-1 operators are resolved as single edges and never grouped
+	// (or planned) again: the plan selected for this group covers the whole weight-1 subtree.
+	ctx = withWeightOnePlanDecided(ctx, req)
+
+	// With SQL optimizations disabled the planner is skipped entirely and the default strategy
+	// resolves the whole weight-1 subtree.
+	if !r.sqlOptimizationsEnabled || r.datastore.Resolver(req.GetConsistency()) == nil {
+		return r.groupStrategies[DefaultStrategyName].ExecuteOperator(ctx, req, logicalEdge)
 	}
 
 	// Group LogicalEdges only exist when they can be grouped (see canGroupWeightOne), so a group
-	// always goes to the planner. The plan selected here covers the whole weight-1 subtree: ctx is
-	// marked so nested weight-1 operators are resolved as single edges and never planned again.
+	// always goes to the planner.
 	planKey := createNodePlanKey(req, logicalEdge.Node)
 	selector := r.planner.GetPlanSelector(planKey)
 
 	candidates := map[string]*planner.PlanConfig{
 		DefaultStrategyName: DefaultPlan,
-		//SQLStrategyName:     SQLPlan, // TODO: add later
+		SQLStrategyName:     SQLPlan,
 	}
 
 	plan := selector.Select(candidates)
 
-	ctx = withWeightOnePlanDecided(ctx, req)
 	return r.executeStrategy(ctx, selector, plan, func() (*Response, error) {
 		return r.groupStrategies[plan.Name].ExecuteOperator(ctx, req, logicalEdge)
 	})

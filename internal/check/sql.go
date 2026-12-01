@@ -36,16 +36,15 @@ func NewSQL(model *modelgraph.AuthorizationModelGraph, datastore storage.Relatio
 	}
 }
 
-func (s *SQLStrategy) Union(ctx context.Context, req *Request, edge *LogicalEdge) (*Response, error) {
-	return s.weight1(ctx, req, s.datastore.Resolver(req.GetConsistency()), edge.Edges, graph.UnionOperator)
-}
-
-func (s *SQLStrategy) Intersection(ctx context.Context, req *Request, edge *LogicalEdge) (*Response, error) {
-	return s.weight1(ctx, req, s.datastore.Resolver(req.GetConsistency()), edge.Edges, graph.IntersectionOperator)
-}
-
-func (s *SQLStrategy) Exclusion(ctx context.Context, req *Request, edge *LogicalEdge) (*Response, error) {
-	return s.weight1(ctx, req, s.datastore.Resolver(req.GetConsistency()), edge.Edges, graph.ExclusionOperator)
+// ExecuteOperator resolves a weight-1 group by applying the group's Operator to its Edges in a
+// single resolver round-trip.
+func (s *SQLStrategy) ExecuteOperator(ctx context.Context, req *Request, edge *LogicalEdge) (*Response, error) {
+	switch edge.Operator {
+	case graph.UnionOperator, graph.IntersectionOperator, graph.ExclusionOperator:
+		return s.weight1(ctx, req, s.datastore.Resolver(req.GetConsistency()), edge.Edges, edge.Operator)
+	default:
+		return nil, ErrPanicRequest
+	}
 }
 
 // branchState is a branch's value: decided without a read (branchTrue/branchFalse), or pending
