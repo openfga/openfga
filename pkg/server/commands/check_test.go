@@ -14,10 +14,10 @@ import (
 	"github.com/openfga/openfga/pkg/tuple"
 )
 
-func TestWithCheckQueryV2SQLOptimizations(t *testing.T) {
-	require.False(t, NewCheckQuery().sqlOptimizationsEnabled)
-	require.True(t, NewCheckQuery(WithCheckQueryV2SQLOptimizations(true)).sqlOptimizationsEnabled)
-	require.False(t, NewCheckQuery(WithCheckQueryV2SQLOptimizations(false)).sqlOptimizationsEnabled)
+func TestWithCheckQueryV2WeightedOptimizations(t *testing.T) {
+	require.False(t, NewCheckQuery().weightedOptimizationsEnabled)
+	require.True(t, NewCheckQuery(WithCheckQueryV2WeightedOptimizations(true)).weightedOptimizationsEnabled)
+	require.False(t, NewCheckQuery(WithCheckQueryV2WeightedOptimizations(false)).weightedOptimizationsEnabled)
 }
 
 func TestIsV2CheckTerminalError(t *testing.T) {
