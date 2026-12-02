@@ -127,49 +127,19 @@ func (m *MockGroupStrategy) EXPECT() *MockGroupStrategyMockRecorder {
 	return m.recorder
 }
 
-// Exclusion mocks base method.
-func (m *MockGroupStrategy) Exclusion(arg0 context.Context, arg1 *Request, arg2 *LogicalEdge) (*Response, error) {
+// ExecuteOperator mocks base method.
+func (m *MockGroupStrategy) ExecuteOperator(arg0 context.Context, arg1 *Request, arg2 *LogicalEdge) (*Response, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Exclusion", arg0, arg1, arg2)
+	ret := m.ctrl.Call(m, "ExecuteOperator", arg0, arg1, arg2)
 	ret0, _ := ret[0].(*Response)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
-// Exclusion indicates an expected call of Exclusion.
-func (mr *MockGroupStrategyMockRecorder) Exclusion(arg0, arg1, arg2 any) *gomock.Call {
+// ExecuteOperator indicates an expected call of ExecuteOperator.
+func (mr *MockGroupStrategyMockRecorder) ExecuteOperator(arg0, arg1, arg2 any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Exclusion", reflect.TypeOf((*MockGroupStrategy)(nil).Exclusion), arg0, arg1, arg2)
-}
-
-// Intersection mocks base method.
-func (m *MockGroupStrategy) Intersection(arg0 context.Context, arg1 *Request, arg2 *LogicalEdge) (*Response, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Intersection", arg0, arg1, arg2)
-	ret0, _ := ret[0].(*Response)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// Intersection indicates an expected call of Intersection.
-func (mr *MockGroupStrategyMockRecorder) Intersection(arg0, arg1, arg2 any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Intersection", reflect.TypeOf((*MockGroupStrategy)(nil).Intersection), arg0, arg1, arg2)
-}
-
-// Union mocks base method.
-func (m *MockGroupStrategy) Union(arg0 context.Context, arg1 *Request, arg2 *LogicalEdge) (*Response, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Union", arg0, arg1, arg2)
-	ret0, _ := ret[0].(*Response)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// Union indicates an expected call of Union.
-func (mr *MockGroupStrategyMockRecorder) Union(arg0, arg1, arg2 any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Union", reflect.TypeOf((*MockGroupStrategy)(nil).Union), arg0, arg1, arg2)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExecuteOperator", reflect.TypeOf((*MockGroupStrategy)(nil).ExecuteOperator), arg0, arg1, arg2)
 }
 
 // MockEdgeStrategy is a mock of EdgeStrategy interface.

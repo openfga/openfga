@@ -1039,10 +1039,19 @@ func TestRecursiveMatch(t *testing.T) {
 
 			storeID := ulid.Make().String()
 
-			mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
+			// Reads run concurrently in a nondeterministic order, so each Read is answered by the
+			// tuples whose object is the one being read (empty when there are none).
+			tuplesByObject := map[string][]*openfgav1.Tuple{}
 			for _, mock := range tt.readMocks {
-				mockDatastore.EXPECT().Read(gomock.Any(), storeID, gomock.Any(), gomock.Any()).MaxTimes(1).Return(storage.NewStaticTupleIterator(mock), nil)
+				for _, tk := range mock {
+					tuplesByObject[tk.GetKey().GetObject()] = append(tuplesByObject[tk.GetKey().GetObject()], tk)
+				}
 			}
+			mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
+			mockDatastore.EXPECT().Read(gomock.Any(), storeID, gomock.Any(), gomock.Any()).DoAndReturn(
+				func(_ context.Context, _ string, filter storage.ReadFilter, _ storage.ReadOptions) (storage.TupleIterator, error) {
+					return storage.NewStaticTupleIterator(tuplesByObject[filter.Object]), nil
+				}).AnyTimes()
 
 			model := testutils.MustTransformDSLToProtoWithID(`
 				model
