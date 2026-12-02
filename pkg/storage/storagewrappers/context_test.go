@@ -221,3 +221,37 @@ func TestContextQuerierSQLite(t *testing.T) {
 	require.NoError(t, rows.Err())
 	require.Equal(t, []string{"1", "2", "3"}, got)
 }
+
+// sqlLikeQuerier is an adapter.Querier whose rows keep the query context, like *sql.Rows.
+type sqlLikeQuerier struct{ remaining int }
+
+func (q *sqlLikeQuerier) Execute(ctx context.Context, _ *query.Statement) (adapter.Rows, error) {
+	return &sqlLikeRows{fakeRows: fakeRows{remaining: q.remaining}, ctx: ctx}, nil
+}
+
+// sqlLikeRows copies the *sql.Rows behavior the wrapper must handle to ensure we propagate errors correctly.
+// After rows are closed, Err needs to report the query context's error. This struct exists to ensure the test
+// can exercise this deterministically. With real sql.Rows that only happens from within a select in database/sql,
+// which we can't fake.
+type sqlLikeRows struct {
+	fakeRows
+	ctx context.Context
+}
+
+func (r *sqlLikeRows) Err() error {
+	if r.closed && r.remaining > 0 {
+		return r.ctx.Err()
+	}
+	return nil
+}
+
+func TestContextRowsErrIgnoresCleanupCancel(t *testing.T) {
+	q := &contextQuerier{Querier: &sqlLikeQuerier{remaining: 2}}
+
+	rows, err := q.Execute(context.Background(), nil)
+	require.NoError(t, err)
+
+	require.True(t, rows.Next())
+	require.NoError(t, rows.Close())
+	require.NoError(t, rows.Err())
+}

@@ -69,19 +69,41 @@ func (q *contextQuerier) Execute(ctx context.Context, stmt *query.Statement) (ad
 type contextRows struct {
 	adapter.Rows
 	cancel context.CancelFunc
+	done   bool
+	err    error
 }
 
 func (r *contextRows) Next() bool {
 	ok := r.Rows.Next()
 	if !ok {
-		r.cancel()
+		r.finish()
 	}
 	return ok
 }
 
 func (r *contextRows) Close() error {
-	defer r.cancel()
-	return r.Rows.Close()
+	err := r.Rows.Close()
+	r.finish()
+	return err
+}
+
+// Err returns the error saved when the rows finished, so it can't report the cleanup cancellation.
+func (r *contextRows) Err() error {
+	if r.done {
+		return r.err
+	}
+	return r.Rows.Err()
+}
+
+// finish saves the delegate's terminal error before cancelling. For SQL rows, Rows.Err can
+// report the cancellation of the query context if the rows were not read to the end.
+func (r *contextRows) finish() {
+	if r.done {
+		return
+	}
+	r.done = true
+	r.err = r.Rows.Err()
+	r.cancel()
 }
 
 // Read see [storage.RelationshipTupleReader.ReadUserTuple].
