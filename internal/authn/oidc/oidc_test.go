@@ -835,9 +835,17 @@ func TestRemoteOidcAuthenticator_Authenticate_ES256(t *testing.T) {
 	})
 
 	t.Run("rs256_tokens_rejected_when_only_ES256_configured", func(t *testing.T) {
-		rsaKey, _ := generateJWTSignatureKeys()
-		rsToken := generateJWT(rsaKey, "kid_1", claims)
-		oidc, err := NewRemoteOidcAuthenticator("right_issuer", nil, "right_audience", nil, nil, []string{"ES256"})
+		// The JWKS holds the matching RSA key, so only the algorithm allowlist can reject the token.
+		rsaPrivateKey, rsaPublicKey := generateJWTSignatureKeys()
+		fetchJWKs = fetchKeysMock(rsaPublicKey, "kid_1")
+		rsToken := generateJWT(rsaPrivateKey, "kid_1", claims)
+
+		oidc, err := NewRemoteOidcAuthenticator("right_issuer", nil, "right_audience", nil, nil, []string{"RS256"})
+		require.NoError(t, err)
+		_, err = oidc.Authenticate(generateContext(rsToken))
+		require.NoError(t, err, "the token should verify when RS256 is allowed")
+
+		oidc, err = NewRemoteOidcAuthenticator("right_issuer", nil, "right_audience", nil, nil, []string{"ES256"})
 		require.NoError(t, err)
 		_, err = oidc.Authenticate(generateContext(rsToken))
 		require.ErrorContains(t, err, "invalid claims")
