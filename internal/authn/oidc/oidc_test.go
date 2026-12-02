@@ -901,6 +901,18 @@ func TestRemoteOidcAuthenticator_TokenWithoutKid(t *testing.T) {
 		require.Equal(t, errInvalidClaims, err)
 	})
 
+	t.Run("rejects_a_token_whose_kid_is_not_a_string", func(t *testing.T) {
+		for _, kid := range []any{123, nil} {
+			authenticator := newAuthenticator(t)
+			token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims())
+			token.Header["kid"] = kid
+			signedToken, err := token.SignedString(privateKey1)
+			require.NoError(t, err)
+			_, err = authenticator.Authenticate(generateContext(signedToken))
+			require.Equal(t, errInvalidClaims, err, "kid %v", kid)
+		}
+	})
+
 	t.Run("rejects_a_token_without_kid_when_the_JWKS_has_no_keys", func(t *testing.T) {
 		authenticator := newAuthenticator(t)
 		authenticator.JWKs = keyfunc.NewGiven(map[string]keyfunc.GivenKey{})
@@ -949,4 +961,88 @@ func TestRemoteOidcAuthenticator_TokenWithoutKidIgnoresEncryptionKeys(t *testing
 
 	_, err = authenticator.Authenticate(generateContext(generateJWTWithoutKid(t, encPrivateKey, claims())))
 	require.Equal(t, errInvalidClaims, err)
+}
+
+// TestRemoteOidcAuthenticator_TokenWithoutKidNoRefreshOnOtherFailures verifies that a token without a
+// `kid` whose signature verifies, or whose algorithm is not allowed, is rejected without a JWKS refresh.
+func TestRemoteOidcAuthenticator_TokenWithoutKidNoRefreshOnOtherFailures(t *testing.T) {
+	withRealFetchJWK(t)
+
+	privKey, pubKey := generateJWTSignatureKeys()
+	server := newJWKSTestServer(map[string]*rsa.PublicKey{"kid_1": pubKey})
+	defer server.close()
+
+	claims := func(aud string, exp time.Time) jwt.MapClaims {
+		return jwt.MapClaims{"iss": server.server.URL, "aud": aud, "sub": "some-user", "exp": exp.Unix()}
+	}
+	rs384Token, err := jwt.NewWithClaims(jwt.SigningMethodRS384, claims("aud", time.Now().Add(10*time.Minute))).SignedString(privKey)
+	require.NoError(t, err)
+
+	tokens := map[string]string{
+		"expired":           generateJWTWithoutKid(t, privKey, claims("aud", time.Now().Add(-10*time.Minute))),
+		"wrong_audience":    generateJWTWithoutKid(t, privKey, claims("other", time.Now().Add(10*time.Minute))),
+		"disallowed_method": rs384Token,
+	}
+	for name, token := range tokens {
+		t.Run(name, func(t *testing.T) {
+			// A new authenticator per case, so the refresh rate limit of one case doesn't hide another.
+			oidc, err := NewRemoteOidcAuthenticator(server.server.URL, nil, "aud", nil, nil)
+			require.NoError(t, err)
+			defer oidc.Close()
+
+			hitsBefore := server.hits()
+			_, err = oidc.Authenticate(generateContext(token))
+			require.Equal(t, errInvalidClaims, err)
+			require.Equal(t, hitsBefore, server.hits(), "the JWKS should not be refreshed")
+		})
+	}
+}
+
+// TestRemoteOidcAuthenticator_TokenWithoutKidSeveralKeysWithoutKid verifies that a token without a
+// `kid` is checked against every key of a JWKS whose keys have no `kid` either.
+func TestRemoteOidcAuthenticator_TokenWithoutKidSeveralKeysWithoutKid(t *testing.T) {
+	withRealFetchJWK(t)
+
+	privKey1, pubKey1 := generateJWTSignatureKeys()
+	privKey2, pubKey2 := generateJWTSignatureKeys()
+	encPrivKey, encPubKey := generateJWTSignatureKeys()
+	otherPrivKey, _ := generateJWTSignatureKeys()
+
+	jwk1 := rsaPublicKeyToJWK("", pubKey1)
+	delete(jwk1, "kid")
+	jwk2 := rsaPublicKeyToJWK("", pubKey2)
+	delete(jwk2, "kid")
+	encJWK := rsaPublicKeyToJWK("", encPubKey)
+	delete(encJWK, "kid")
+	encJWK["use"] = "enc"
+
+	mux := http.NewServeMux()
+	var server *httptest.Server
+	mux.HandleFunc("/jwks", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{jwk1, jwk2, encJWK}})
+	})
+	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"issuer": server.URL, "jwks_uri": server.URL + "/jwks"})
+	})
+	server = httptest.NewServer(mux)
+	defer server.Close()
+
+	authenticator, err := NewRemoteOidcAuthenticator(server.URL, nil, "aud", nil, nil)
+	require.NoError(t, err)
+	defer authenticator.Close()
+
+	claims := func() jwt.MapClaims {
+		return jwt.MapClaims{"iss": server.URL, "aud": "aud", "exp": time.Now().Add(10 * time.Minute).Unix()}
+	}
+
+	for _, key := range []*rsa.PrivateKey{privKey1, privKey2} {
+		_, err = authenticator.Authenticate(generateContext(generateJWTWithoutKid(t, key, claims())))
+		require.NoError(t, err)
+	}
+	for _, key := range []*rsa.PrivateKey{encPrivKey, otherPrivKey} {
+		_, err = authenticator.Authenticate(generateContext(generateJWTWithoutKid(t, key, claims())))
+		require.Equal(t, errInvalidClaims, err)
+	}
 }
