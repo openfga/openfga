@@ -230,9 +230,9 @@ func (q *sqlLikeQuerier) Execute(ctx context.Context, _ *query.Statement) (adapt
 }
 
 // sqlLikeRows copies the *sql.Rows behavior the wrapper must handle to ensure we propagate errors correctly.
-// After rows are closed, Err needs to report the query context's error. This struct exists to ensure the test
-// can exercise this deterministically. With real sql.Rows that only happens from within a select in database/sql,
-// which we can't fake.
+// After rows are closed (before being read to the end), Err may report the query context's error.
+// This struct always does, so the test can exercise this deterministically. With real sql.Rows it only
+// happens when a select in database/sql picks the cancellation, which a test can't control.
 type sqlLikeRows struct {
 	fakeRows
 	ctx context.Context
