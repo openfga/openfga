@@ -255,3 +255,24 @@ func TestContextRowsErrIgnoresCleanupCancel(t *testing.T) {
 	require.NoError(t, rows.Close())
 	require.NoError(t, rows.Err())
 }
+
+// errRows is an adapter.Rows whose iteration stops with err.
+type errRows struct {
+	fakeRows
+	err error
+}
+
+func (r *errRows) Err() error { return r.err }
+
+func TestContextRowsErrKeepsIterationError(t *testing.T) {
+	wantErr := errors.New("iteration failed")
+	q := &contextQuerier{Querier: &fakeQuerier{rows: &errRows{err: wantErr}}}
+
+	rows, err := q.Execute(context.Background(), nil)
+	require.NoError(t, err)
+
+	require.False(t, rows.Next())
+	require.ErrorIs(t, rows.Err(), wantErr)
+	require.NoError(t, rows.Close())
+	require.ErrorIs(t, rows.Err(), wantErr)
+}
