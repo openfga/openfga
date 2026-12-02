@@ -249,6 +249,19 @@ func TestNewSpanExporter(t *testing.T) {
 		}
 	})
 
+	t.Run("otlp_is_the_default", func(t *testing.T) {
+		for _, exporter := range []string{"", ExporterOTLP, "OTLP"} {
+			exp, err := newSpanExporter(&customTracer{exporter: exporter, endpoint: "localhost:1", insecure: true})
+			if err != nil {
+				t.Fatalf("exporter %q: unexpected error: %v", exporter, err)
+			}
+			if _, ok := exp.(noopExporter); ok {
+				t.Fatalf("exporter %q: expected the otlp exporter, got noopExporter", exporter)
+			}
+			_ = exp.Shutdown(context.Background())
+		}
+	})
+
 	t.Run("unknown_exporter_errors", func(t *testing.T) {
 		_, err := newSpanExporter(&customTracer{exporter: "zipkin"})
 		if err == nil || !strings.Contains(err.Error(), "unsupported trace exporter 'zipkin'") {
@@ -276,7 +289,6 @@ func TestMustNewTracerProviderWithNoopExporter(t *testing.T) {
 	})
 
 	_, span := otel.Tracer("test").Start(context.Background(), "op")
-	defer span.End()
 
 	// spans still get recorded and carry a trace ID, they just aren't exported
 	if !span.IsRecording() {
@@ -285,8 +297,19 @@ func TestMustNewTracerProviderWithNoopExporter(t *testing.T) {
 	if !span.SpanContext().TraceID().IsValid() {
 		t.Fatal("expected a valid trace ID")
 	}
+	span.End()
 
 	if err := tp.ForceFlush(context.Background()); err != nil {
 		t.Fatalf("unexpected flush error: %v", err)
 	}
+}
+
+func TestMustNewTracerProviderPanicsOnUnknownExporter(t *testing.T) {
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("expected a panic for an unknown exporter")
+		}
+	}()
+
+	MustNewTracerProvider(WithExporter("zipkin"))
 }
