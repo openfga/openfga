@@ -45,6 +45,9 @@ var (
 	fetchJWKs        = fetchJWK
 )
 
+// validSigningMethods are the JWT signing algorithms that are accepted.
+var validSigningMethods = []string{"RS256"}
+
 var (
 	ErrMissingIssuer   = errors.New("oidc: issuer must be set")
 	ErrMissingAudience = errors.New("oidc: audience must be set")
@@ -96,7 +99,7 @@ func (oidc *RemoteOidcAuthenticator) Authenticate(requestContext context.Context
 	}
 
 	options := []jwt.ParserOption{
-		jwt.WithValidMethods([]string{"RS256"}),
+		jwt.WithValidMethods(validSigningMethods),
 		jwt.WithIssuedAt(),
 		jwt.WithExpirationRequired(),
 	}
@@ -107,9 +110,11 @@ func (oidc *RemoteOidcAuthenticator) Authenticate(requestContext context.Context
 	jwtParser := jwt.NewParser(options...)
 
 	token, err := jwtParser.Parse(authHeader, oidc.verificationKeys)
-	if err != nil && tokenHasNoKid(authHeader) && requestContext.Err() == nil {
+	if err != nil && isKeyFailure(err) && isKidlessTokenWithValidMethod(authHeader) && requestContext.Err() == nil {
 		// A token without a kid never reaches the unknown-kid refresh of the JWKS, so after a key
 		// rotation it would fail until the next scheduled refresh. Refresh here (rate limited) and retry once.
+		// Only a failed key lookup or signature check can be fixed by new keys; expired tokens, a wrong
+		// audience or a disallowed algorithm are rejected without a refresh.
 		if refreshErr := oidc.JWKs.Refresh(requestContext, keyfunc.RefreshOptions{}); refreshErr == nil {
 			token, err = jwtParser.Parse(authHeader, oidc.verificationKeys)
 		}
@@ -187,37 +192,92 @@ func (oidc *RemoteOidcAuthenticator) Authenticate(requestContext context.Context
 // verificationKeys returns the key, or the keys, that may have signed the token. A token with a `kid`
 // header is matched to the key with that ID. Some identity providers issue tokens without a `kid`;
 // for those, every key of the JWKS that is allowed to verify the token is returned, and the token is
-// accepted if any of them verifies it.
+// accepted if any of them verifies it. A `kid` header that is present but not a string is rejected.
 func (oidc *RemoteOidcAuthenticator) verificationKeys(token *jwt.Token) (any, error) {
-	kid, _ := token.Header["kid"].(string)
-	if kid != "" {
+	if kid, ok := token.Header["kid"]; ok && kid != "" {
 		return oidc.JWKs.Keyfunc(token)
 	}
 
+	alg, _ := token.Header["alg"].(string)
+	kidlessKeys, fromRawJWKS := kidlessVerificationKeys(oidc.JWKs.RawJWKS(), alg)
+
 	var verificationKeys []jwt.VerificationKey
 	for keyID := range oidc.JWKs.ReadOnlyKeys() {
+		if keyID == "" && fromRawJWKS {
+			// Keys without a kid share this one entry and overwrite each other, so they come from the raw JWKS.
+			continue
+		}
 		// Look the key up by ID so that the "use" and "alg" checks of the JWKS apply to it, the same way
 		// as for a token that names the key.
-		candidate := &jwt.Token{Method: token.Method, Header: map[string]any{"kid": keyID, "alg": token.Header["alg"]}}
+		candidate := &jwt.Token{Method: token.Method, Header: map[string]any{"kid": keyID, "alg": alg}}
 		key, err := oidc.JWKs.Keyfunc(candidate)
 		if err != nil {
 			continue
 		}
 		verificationKeys = append(verificationKeys, key)
 	}
+	verificationKeys = append(verificationKeys, kidlessKeys...)
 	if len(verificationKeys) == 0 {
 		return nil, errors.New("oidc: the JWT has no kid and the JWKS has no key that can verify it")
 	}
 	return jwt.VerificationKeySet{Keys: verificationKeys}, nil
 }
 
-func tokenHasNoKid(rawToken string) bool {
+// kidlessVerificationKeys returns the keys without a `kid` in the raw JWKS that can verify a token
+// signed with alg. The keyfunc JWKS indexes keys by `kid`, so it keeps only one of them. The second result
+// reports whether the raw JWKS could be read; it is empty for a JWKS built from given keys.
+func kidlessVerificationKeys(rawJWKS []byte, alg string) ([]jwt.VerificationKey, bool) {
+	var jwks struct {
+		Keys []json.RawMessage `json:"keys"`
+	}
+	if len(rawJWKS) == 0 || json.Unmarshal(rawJWKS, &jwks) != nil {
+		return nil, false
+	}
+
+	var keys []jwt.VerificationKey
+	for _, rawKey := range jwks.Keys {
+		var meta struct {
+			ID  *string `json:"kid"`
+			Use string  `json:"use"`
+		}
+		if json.Unmarshal(rawKey, &meta) != nil || (meta.ID != nil && *meta.ID != "") {
+			continue
+		}
+		// Same "use" whitelist that keyfunc.Get applies to keys looked up by ID.
+		if meta.Use != string(keyfunc.UseOmitted) && meta.Use != string(keyfunc.UseSignature) {
+			continue
+		}
+		single, err := keyfunc.NewJSON(json.RawMessage(`{"keys":[` + string(rawKey) + `]}`))
+		if err != nil {
+			continue
+		}
+		key, err := single.Keyfunc(&jwt.Token{Header: map[string]any{"kid": "", "alg": alg}})
+		if err != nil {
+			continue
+		}
+		keys = append(keys, key)
+	}
+	return keys, true
+}
+
+// isKeyFailure reports whether a parse error came from the key lookup or the signature check, the
+// failures that a JWKS refresh can fix.
+func isKeyFailure(err error) bool {
+	return errors.Is(err, jwt.ErrTokenUnverifiable) || errors.Is(err, jwt.ErrTokenSignatureInvalid)
+}
+
+// isKidlessTokenWithValidMethod reports whether the token has no `kid` (absent or empty) and is
+// signed with an accepted algorithm.
+func isKidlessTokenWithValidMethod(rawToken string) bool {
 	token, _, err := jwt.NewParser().ParseUnverified(rawToken, jwt.MapClaims{})
 	if err != nil {
 		return false
 	}
-	kid, _ := token.Header["kid"].(string)
-	return kid == ""
+	if kid, ok := token.Header["kid"]; ok && kid != "" {
+		return false
+	}
+	alg, _ := token.Header["alg"].(string)
+	return slices.Contains(validSigningMethods, alg)
 }
 
 func fetchJWK(oidc *RemoteOidcAuthenticator) error {
