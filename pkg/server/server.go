@@ -251,7 +251,7 @@ type Server struct {
 	// singleflightGroup can be shared across caches, deduplicators, etc.
 	singleflightGroup *singleflight.Group
 
-	planner *planner.Planner
+	planner planner.Manager
 
 	requestTimeout time.Duration
 
@@ -641,7 +641,7 @@ func WithContextPropagationToDatastore(enable bool) OpenFGAServiceV1Option {
 	}
 }
 
-func WithPlanner(planner *planner.Planner) OpenFGAServiceV1Option {
+func WithPlanner(planner planner.Manager) OpenFGAServiceV1Option {
 	return func(s *Server) {
 		s.planner = planner
 	}
