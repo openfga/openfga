@@ -859,7 +859,8 @@ func TestRemoteOidcAuthenticator_Authenticate_ES256_RealJWKS(t *testing.T) {
 
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	pub := privateKey.PublicKey
+	pubBytes, err := privateKey.PublicKey.Bytes() // 0x04 || X || Y
+	require.NoError(t, err)
 
 	var srv *httptest.Server
 	mux := http.NewServeMux()
@@ -871,8 +872,8 @@ func TestRemoteOidcAuthenticator_Authenticate_ES256_RealJWKS(t *testing.T) {
 			"alg": "ES256",
 			"kid": "kid_ec",
 			"crv": "P-256",
-			"x":   base64.RawURLEncoding.EncodeToString(pub.X.FillBytes(make([]byte, 32))),
-			"y":   base64.RawURLEncoding.EncodeToString(pub.Y.FillBytes(make([]byte, 32))),
+			"x":   base64.RawURLEncoding.EncodeToString(pubBytes[1:33]),
+			"y":   base64.RawURLEncoding.EncodeToString(pubBytes[33:65]),
 		}}})
 	})
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
