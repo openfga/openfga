@@ -19,63 +19,47 @@ import (
 	"github.com/openfga/openfga/pkg/server/config"
 	"github.com/openfga/openfga/pkg/storage/adapter"
 	"github.com/openfga/openfga/pkg/storage/adapter/ast"
-	"github.com/openfga/openfga/pkg/storage/adapter/query"
 )
 
-// driverRows is a driver-like Rows that scans into *any.
-type driverRows struct {
-	data [][]any
-	pos  int
-}
-
-func (r *driverRows) Next() bool {
-	if r.pos >= len(r.data) {
-		return false
-	}
-	r.pos++
-	return true
-}
-
-func (r *driverRows) Scan(dest ...any) error {
-	for i, d := range dest {
-		*d.(*any) = r.data[r.pos-1][i]
-	}
-	return nil
-}
-
-func (r *driverRows) Close() error { return nil }
-func (r *driverRows) Err() error   { return nil }
-
-// sfInner is a Querier whose Execute calls run, after recording the call.
+// sfInner is a Resolver whose Resolve calls run, after recording the call.
 type sfInner struct {
 	calls   atomic.Int32
 	started chan context.Context // receives each call's ctx
-	run     func(ctx context.Context, call int32) (adapter.Rows, error)
+	run     func(ctx context.Context, call int32) ([]adapter.TupleRow, error)
 }
 
-func newSFInner(run func(ctx context.Context, call int32) (adapter.Rows, error)) *sfInner {
+func newSFInner(run func(ctx context.Context, call int32) ([]adapter.TupleRow, error)) *sfInner {
 	return &sfInner{started: make(chan context.Context, 16), run: run}
 }
 
-func (q *sfInner) Execute(ctx context.Context, _ *query.Statement) (adapter.Rows, error) {
-	n := q.calls.Add(1)
-	q.started <- ctx
-	return q.run(ctx, n)
+func (r *sfInner) Resolve(ctx context.Context, _ string, _ ast.Subproblem, _ string, _ ...string) (bool, []adapter.TupleRow, error) {
+	n := r.calls.Add(1)
+	r.started <- ctx
+	rows, err := r.run(ctx, n)
+	return len(rows) > 0, rows, err
 }
 
-// blockUntil returns rows of data once release is closed, or the ctx error if ctx ends first.
-func blockUntil(release <-chan struct{}, data [][]any) func(context.Context, int32) (adapter.Rows, error) {
-	return func(ctx context.Context, _ int32) (adapter.Rows, error) {
+func tupleRows(ids ...string) []adapter.TupleRow {
+	rows := make([]adapter.TupleRow, len(ids))
+	for i, id := range ids {
+		rows[i] = adapter.TupleRow{ObjectID: id}
+	}
+	return rows
+}
+
+// blockUntil returns rows for ids once release is closed, or the ctx error if ctx ends first.
+func blockUntil(release <-chan struct{}, ids ...string) func(context.Context, int32) ([]adapter.TupleRow, error) {
+	return func(ctx context.Context, _ int32) ([]adapter.TupleRow, error) {
 		select {
 		case <-release:
-			return &driverRows{data: data}, nil
+			return tupleRows(ids...), nil
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
 	}
 }
 
-// waitingCtx closes waiting the first time Done is called. Execute first calls Done when it
+// waitingCtx closes waiting the first time Done is called. Resolve first calls Done when it
 // waits for its flight, so a closed waiting means the caller has joined one.
 type waitingCtx struct {
 	context.Context
@@ -92,97 +76,102 @@ func (c *waitingCtx) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
-func newSFReader(t *testing.T, inner adapter.Querier, requestTimeout time.Duration) *SingleflightTupleReader {
+func newSFReader(t *testing.T, inner adapter.Resolver, requestTimeout time.Duration) *SingleflightTupleReader {
 	t.Helper()
 	ds := mocks.NewMockRelationshipTupleReader(gomock.NewController(t))
-	ds.EXPECT().Querier(gomock.Any()).Return(inner).AnyTimes()
+	ds.EXPECT().Resolver(gomock.Any()).Return(inner).AnyTimes()
 	return NewSingleflightTupleReader(ds, &singleflight.Group{}, requestTimeout)
 }
 
-func sfStmt(objectID string) *query.Statement {
-	a := query.NewTuple("a")
-	return query.Select(a.ObjectID()).From(a).Where(query.Eq(a.ObjectID(), query.Bind(objectID)))
+var sfSub = ast.Subproblem{
+	ObjectType:     "document",
+	ObjectRelation: "viewer",
+	Weight:         1,
+	Rewrite:        []ast.RewriteNode{{Kind: ast.RewriteThis, SubjectType: "user"}},
 }
 
-type sfResult struct {
-	ids []string
-	err error
-	at  time.Time // when Execute returned
+type callResult struct {
+	ids  []string
+	rows []adapter.TupleRow
+	err  error
+	at   time.Time // when Resolve returned
 }
 
-func execStrings(ctx context.Context, q adapter.Querier, stmt *query.Statement) sfResult {
-	rows, err := q.Execute(ctx, stmt)
-	at := time.Now()
-	if err != nil {
-		return sfResult{err: err, at: at}
+func resolve(ctx context.Context, r adapter.Resolver, objectID string) callResult {
+	_, rows, err := r.Resolve(ctx, "store", sfSub, "anne", objectID)
+	res := callResult{rows: rows, err: err, at: time.Now()}
+	for _, row := range rows {
+		res.ids = append(res.ids, row.ObjectID)
 	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var s string
-		if err := rows.Scan(&s); err != nil {
-			return sfResult{err: err, at: at}
-		}
-		ids = append(ids, s)
-	}
-	return sfResult{ids: ids, err: rows.Err(), at: at}
+	return res
 }
 
-func goExec(ctx context.Context, q adapter.Querier, stmt *query.Statement) <-chan sfResult {
-	ch := make(chan sfResult, 1)
-	go func() { ch <- execStrings(ctx, q, stmt) }()
+func goResolve(ctx context.Context, r adapter.Resolver, objectID string) <-chan callResult {
+	ch := make(chan callResult, 1)
+	go func() { ch <- resolve(ctx, r, objectID) }()
 	return ch
 }
 
-// joinFollower starts a caller and returns once it waits on the in-flight statement.
-func joinFollower(ctx context.Context, q adapter.Querier, stmt *query.Statement) <-chan sfResult {
+// joinFollower starts a caller for "x" and returns once it waits on the in-flight call.
+func joinFollower(ctx context.Context, r adapter.Resolver) <-chan callResult {
 	w := newWaitingCtx(ctx)
-	ch := goExec(w, q, stmt)
+	ch := goResolve(w, r, "x")
 	<-w.waiting
 	return ch
 }
 
-func receive(t *testing.T, ch <-chan sfResult) sfResult {
+func receive(t *testing.T, ch <-chan callResult) callResult {
 	t.Helper()
 	select {
 	case r := <-ch:
 		return r
 	case <-time.After(5 * time.Second):
 		t.Fatal("caller did not return")
-		return sfResult{}
+		return callResult{}
 	}
 }
 
 var unspecified = openfgav1.ConsistencyPreference_UNSPECIFIED
 
-func TestSingleflightQuerierSharesConcurrentStatements(t *testing.T) {
+func TestSingleflightResolverSharesConcurrentCalls(t *testing.T) {
 	release := make(chan struct{})
-	inner := newSFInner(blockUntil(release, [][]any{{"doc:1"}, {"doc:2"}}))
-	q := newSFReader(t, inner, time.Second).Querier(unspecified)
-	stmt := sfStmt("x")
+	inner := newSFInner(blockUntil(release, "doc:1", "doc:2"))
+	r := newSFReader(t, inner, time.Second).Resolver(unspecified)
 
-	results := []<-chan sfResult{goExec(context.Background(), q, stmt)}
+	results := []<-chan callResult{goResolve(context.Background(), r, "x")}
 	<-inner.started
 	for range 9 {
-		results = append(results, joinFollower(context.Background(), q, stmt))
+		results = append(results, joinFollower(context.Background(), r))
 	}
 	close(release)
 
 	for _, ch := range results {
-		r := receive(t, ch)
-		require.NoError(t, r.err)
-		require.Equal(t, []string{"doc:1", "doc:2"}, r.ids, "each caller reads every row from its own cursor")
+		res := receive(t, ch)
+		require.NoError(t, res.err)
+		require.Equal(t, []string{"doc:1", "doc:2"}, res.ids, "each caller gets every row")
 	}
 	require.EqualValues(t, 1, inner.calls.Load())
 }
 
-func TestSingleflightQuerierDistinctStatementsRunSeparately(t *testing.T) {
-	release := make(chan struct{})
-	inner := newSFInner(blockUntil(release, [][]any{{"doc:1"}}))
-	q := newSFReader(t, inner, time.Second).Querier(unspecified)
+// Callers share the backing array, so an append by one must not write into it.
+func TestSingleflightResolverSharedRowsAreClipped(t *testing.T) {
+	inner := newSFInner(func(context.Context, int32) ([]adapter.TupleRow, error) {
+		return append(make([]adapter.TupleRow, 0, 8), tupleRows("doc:1")...), nil
+	})
+	r := newSFReader(t, inner, time.Second).Resolver(unspecified)
 
-	a := goExec(context.Background(), q, sfStmt("a"))
-	b := goExec(context.Background(), q, sfStmt("b"))
+	res := resolve(context.Background(), r, "x")
+	require.NoError(t, res.err)
+	require.Equal(t, len(res.rows), cap(res.rows))
+}
+
+func TestSingleflightResolverDistinctCallsRunSeparately(t *testing.T) {
+	release := make(chan struct{})
+	inner := newSFInner(blockUntil(release, "doc:1"))
+	r := newSFReader(t, inner, time.Second).Resolver(unspecified)
+
+	a := goResolve(context.Background(), r, "a")
+	b := goResolve(context.Background(), r, "b")
 	<-inner.started
 	<-inner.started
 	close(release)
@@ -192,28 +181,27 @@ func TestSingleflightQuerierDistinctStatementsRunSeparately(t *testing.T) {
 	require.EqualValues(t, 2, inner.calls.Load())
 }
 
-func TestSingleflightQuerierSequentialStatementsRunAgain(t *testing.T) {
-	inner := newSFInner(func(context.Context, int32) (adapter.Rows, error) {
-		return &driverRows{data: [][]any{{"doc:1"}}}, nil
+func TestSingleflightResolverSequentialCallsRunAgain(t *testing.T) {
+	inner := newSFInner(func(context.Context, int32) ([]adapter.TupleRow, error) {
+		return tupleRows("doc:1"), nil
 	})
-	q := newSFReader(t, inner, time.Second).Querier(unspecified)
+	r := newSFReader(t, inner, time.Second).Resolver(unspecified)
 
-	require.NoError(t, execStrings(context.Background(), q, sfStmt("x")).err)
-	require.NoError(t, execStrings(context.Background(), q, sfStmt("x")).err)
-	require.EqualValues(t, 2, inner.calls.Load(), "nothing is shared once a statement completes")
+	require.NoError(t, resolve(context.Background(), r, "x").err)
+	require.NoError(t, resolve(context.Background(), r, "x").err)
+	require.EqualValues(t, 2, inner.calls.Load(), "nothing is shared once a call completes")
 }
 
-func TestSingleflightQuerierCancelledFollowerReturnsEarly(t *testing.T) {
+func TestSingleflightResolverCancelledFollowerReturnsEarly(t *testing.T) {
 	release := make(chan struct{})
-	inner := newSFInner(blockUntil(release, [][]any{{"doc:1"}}))
-	q := newSFReader(t, inner, time.Second).Querier(unspecified)
-	stmt := sfStmt("x")
+	inner := newSFInner(blockUntil(release, "doc:1"))
+	r := newSFReader(t, inner, time.Second).Resolver(unspecified)
 
-	leader := goExec(context.Background(), q, stmt)
+	leader := goResolve(context.Background(), r, "x")
 	<-inner.started
 	ctx, cancel := context.WithCancel(context.Background())
-	follower := joinFollower(ctx, q, stmt)
-	other := joinFollower(context.Background(), q, stmt)
+	follower := joinFollower(ctx, r)
+	other := joinFollower(context.Background(), r)
 
 	cancel()
 	require.ErrorIs(t, receive(t, follower).err, context.Canceled)
@@ -225,20 +213,19 @@ func TestSingleflightQuerierCancelledFollowerReturnsEarly(t *testing.T) {
 }
 
 // Below a layer that ignores cancellation (ContextTracerWrapper when propagation is off), the
-// statement finishes and followers share it.
-func TestSingleflightQuerierCancelledLeaderShieldedBelow(t *testing.T) {
+// call finishes and followers share it.
+func TestSingleflightResolverCancelledLeaderShieldedBelow(t *testing.T) {
 	release := make(chan struct{})
-	inner := newSFInner(func(context.Context, int32) (adapter.Rows, error) {
+	inner := newSFInner(func(context.Context, int32) ([]adapter.TupleRow, error) {
 		<-release
-		return &driverRows{data: [][]any{{"doc:1"}}}, nil
+		return tupleRows("doc:1"), nil
 	})
-	q := newSFReader(t, inner, time.Second).Querier(unspecified)
-	stmt := sfStmt("x")
+	r := newSFReader(t, inner, time.Second).Resolver(unspecified)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	leader := goExec(ctx, q, stmt)
+	leader := goResolve(ctx, r, "x")
 	innerCtx := <-inner.started
-	follower := joinFollower(context.Background(), q, stmt)
+	follower := joinFollower(context.Background(), r)
 
 	cancel()
 	require.ErrorIs(t, receive(t, leader).err, context.Canceled)
@@ -246,23 +233,22 @@ func TestSingleflightQuerierCancelledLeaderShieldedBelow(t *testing.T) {
 		"the leader's cancellation is forwarded")
 
 	close(release)
-	r := receive(t, follower)
-	require.NoError(t, r.err)
-	require.Equal(t, []string{"doc:1"}, r.ids)
+	res := receive(t, follower)
+	require.NoError(t, res.err)
+	require.Equal(t, []string{"doc:1"}, res.ids)
 	require.EqualValues(t, 1, inner.calls.Load())
 }
 
 // When the cancellation reaches the datastore (propagation on), followers retry without it.
-func TestSingleflightQuerierCancelledLeaderHonoredBelow(t *testing.T) {
+func TestSingleflightResolverCancelledLeaderHonoredBelow(t *testing.T) {
 	release := make(chan struct{})
-	inner := newSFInner(blockUntil(release, [][]any{{"doc:1"}}))
-	q := newSFReader(t, inner, time.Second).Querier(unspecified)
-	stmt := sfStmt("x")
+	inner := newSFInner(blockUntil(release, "doc:1"))
+	r := newSFReader(t, inner, time.Second).Resolver(unspecified)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	leader := goExec(ctx, q, stmt)
+	leader := goResolve(ctx, r, "x")
 	<-inner.started
-	follower := joinFollower(context.Background(), q, stmt)
+	follower := joinFollower(context.Background(), r)
 
 	cancel()
 	require.ErrorIs(t, receive(t, leader).err, context.Canceled)
@@ -274,52 +260,44 @@ func TestSingleflightQuerierCancelledLeaderHonoredBelow(t *testing.T) {
 	}
 
 	close(release)
-	r := receive(t, follower)
-	require.NoError(t, r.err)
-	require.Equal(t, []string{"doc:1"}, r.ids)
+	res := receive(t, follower)
+	require.NoError(t, res.err)
+	require.Equal(t, []string{"doc:1"}, res.ids)
 	require.EqualValues(t, 2, inner.calls.Load())
 }
 
 // A leader cancelled while waiting for a concurrency slot must not fail its followers.
-func TestSingleflightQuerierLeaderCancelledInBoundedWait(t *testing.T) {
+func TestSingleflightResolverLeaderCancelledInBoundedWait(t *testing.T) {
 	releaseHolder := make(chan struct{})
-	inner := newSFInner(func(ctx context.Context, call int32) (adapter.Rows, error) {
+	inner := newSFInner(func(_ context.Context, call int32) ([]adapter.TupleRow, error) {
 		if call == 1 {
 			<-releaseHolder
 		}
-		return &driverRows{data: [][]any{{"doc:1"}}}, nil
+		return tupleRows("doc:1"), nil
 	})
 	ds := mocks.NewMockOpenFGADatastore(gomock.NewController(t))
-	ds.EXPECT().Querier(gomock.Any()).Return(inner).AnyTimes()
+	ds.EXPECT().Resolver(gomock.Any()).Return(inner).AnyTimes()
 	bounded := NewBoundedTupleReader(ds, &Operation{Method: apimethod.Check, Concurrency: 1})
-	q := NewSingleflightTupleReader(bounded, &singleflight.Group{}, time.Second).Querier(unspecified)
+	r := NewSingleflightTupleReader(bounded, &singleflight.Group{}, time.Second).Resolver(unspecified)
 
-	holder := make(chan error, 1)
-	go func() {
-		rows, err := bounded.Querier(unspecified).Execute(context.Background(), sfStmt("other"))
-		if err == nil {
-			err = rows.Close() // releases the slot
-		}
-		holder <- err
-	}()
+	holder := goResolve(context.Background(), bounded.Resolver(unspecified), "other")
 	<-inner.started // holder has the only slot
 
 	ctx, cancel := context.WithCancel(context.Background())
-	stmt := sfStmt("x")
-	leader := goExec(ctx, q, stmt) // waits for the slot inside its flight
-	follower := joinFollower(context.Background(), q, stmt)
+	leader := goResolve(ctx, r, "x") // waits for the slot inside its flight
+	follower := joinFollower(context.Background(), r)
 
 	cancel()
 	require.ErrorIs(t, receive(t, leader).err, context.Canceled)
 
 	close(releaseHolder)
-	require.NoError(t, <-holder)
-	r := receive(t, follower)
-	require.NoError(t, r.err)
-	require.Equal(t, []string{"doc:1"}, r.ids)
+	require.NoError(t, receive(t, holder).err)
+	res := receive(t, follower)
+	require.NoError(t, res.err)
+	require.Equal(t, []string{"doc:1"}, res.ids)
 }
 
-func TestSingleflightQuerierDeadline(t *testing.T) {
+func TestSingleflightResolverDeadline(t *testing.T) {
 	cases := []struct {
 		name           string
 		requestTimeout time.Duration
@@ -333,10 +311,10 @@ func TestSingleflightQuerierDeadline(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			inner := newSFInner(func(context.Context, int32) (adapter.Rows, error) {
-				return &driverRows{}, nil
+			inner := newSFInner(func(context.Context, int32) ([]adapter.TupleRow, error) {
+				return nil, nil
 			})
-			q := newSFReader(t, inner, tc.requestTimeout).Querier(unspecified)
+			r := newSFReader(t, inner, tc.requestTimeout).Resolver(unspecified)
 
 			ctx := context.Background()
 			if tc.callerTimeout > 0 {
@@ -345,11 +323,11 @@ func TestSingleflightQuerierDeadline(t *testing.T) {
 				defer cancel()
 			}
 			start := time.Now()
-			require.NoError(t, execStrings(ctx, q, sfStmt("x")).err)
+			require.NoError(t, resolve(ctx, r, "x").err)
 
 			deadline, ok := (<-inner.started).Deadline()
 			if tc.want == 0 {
-				require.False(t, ok, "a caller without a deadline gets a statement without one")
+				require.False(t, ok, "a caller without a deadline gets a call without one")
 				return
 			}
 			require.True(t, ok)
@@ -358,36 +336,35 @@ func TestSingleflightQuerierDeadline(t *testing.T) {
 	}
 }
 
-func TestSingleflightQuerierRetriesAfterSharedTimeout(t *testing.T) {
+func TestSingleflightResolverRetriesAfterSharedTimeout(t *testing.T) {
 	const requestTimeout = 200 * time.Millisecond
-	inner := newSFInner(func(ctx context.Context, call int32) (adapter.Rows, error) {
+	inner := newSFInner(func(ctx context.Context, call int32) ([]adapter.TupleRow, error) {
 		if call == 1 {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}
-		return &driverRows{data: [][]any{{"doc:1"}}}, nil
+		return tupleRows("doc:1"), nil
 	})
-	q := newSFReader(t, inner, requestTimeout).Querier(unspecified)
-	stmt := sfStmt("x")
+	r := newSFReader(t, inner, requestTimeout).Resolver(unspecified)
 
 	leaderCtx, cancelLeader := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancelLeader()
 	start := time.Now()
-	leader := goExec(leaderCtx, q, stmt)
+	leader := goResolve(leaderCtx, r, "x")
 	firstCtx := <-inner.started
 
 	followerCtx, cancelFollower := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelFollower()
-	follower := joinFollower(followerCtx, q, stmt)
+	follower := joinFollower(followerCtx, r)
 
 	require.ErrorIs(t, receive(t, leader).err, context.DeadlineExceeded)
 	firstDeadline, _ := firstCtx.Deadline()
 	require.WithinDuration(t, start.Add(requestTimeout/2), firstDeadline, 50*time.Millisecond,
 		"an almost expired leader still gives followers half the request timeout")
 
-	r := receive(t, follower)
-	require.NoError(t, r.err)
-	require.Equal(t, []string{"doc:1"}, r.ids)
+	res := receive(t, follower)
+	require.NoError(t, res.err)
+	require.Equal(t, []string{"doc:1"}, res.ids)
 
 	secondDeadline, _ := (<-inner.started).Deadline()
 	followerDeadline, _ := followerCtx.Deadline()
@@ -397,28 +374,27 @@ func TestSingleflightQuerierRetriesAfterSharedTimeout(t *testing.T) {
 	require.EqualValues(t, 2, inner.calls.Load())
 }
 
-func TestSingleflightQuerierTimesOutOnlyAtCallersDeadline(t *testing.T) {
-	inner := newSFInner(func(ctx context.Context, _ int32) (adapter.Rows, error) {
+func TestSingleflightResolverTimesOutOnlyAtCallersDeadline(t *testing.T) {
+	inner := newSFInner(func(ctx context.Context, _ int32) ([]adapter.TupleRow, error) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	})
-	q := newSFReader(t, inner, 200*time.Millisecond).Querier(unspecified)
-	stmt := sfStmt("x")
+	r := newSFReader(t, inner, 200*time.Millisecond).Resolver(unspecified)
 
 	leaderCtx, cancelLeader := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancelLeader()
-	leader := goExec(leaderCtx, q, stmt)
+	leader := goResolve(leaderCtx, r, "x")
 	<-inner.started
 
 	followerCtx, cancelFollower := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancelFollower()
-	follower := joinFollower(followerCtx, q, stmt)
+	follower := joinFollower(followerCtx, r)
 
 	require.ErrorIs(t, receive(t, leader).err, context.DeadlineExceeded)
-	r := receive(t, follower)
-	require.ErrorIs(t, r.err, context.DeadlineExceeded)
+	res := receive(t, follower)
+	require.ErrorIs(t, res.err, context.DeadlineExceeded)
 	deadline, _ := followerCtx.Deadline()
-	require.False(t, r.at.Before(deadline), "returned a timeout %s before its own deadline", deadline.Sub(r.at))
+	require.False(t, res.at.Before(deadline), "returned a timeout %s before its own deadline", deadline.Sub(res.at))
 
 	// Every flight lasts at least half the request timeout, which bounds the attempts.
 	require.GreaterOrEqual(t, inner.calls.Load(), int32(2))
@@ -427,56 +403,54 @@ func TestSingleflightQuerierTimesOutOnlyAtCallersDeadline(t *testing.T) {
 
 // Followers of a timed-out flight retry together, and whichever is first leads the next flight
 // with its own, possibly shorter, deadline. A caller with time left must keep retrying past it.
-func TestSingleflightQuerierRetriesPastShorterRetriedFlights(t *testing.T) {
+func TestSingleflightResolverRetriesPastShorterRetriedFlights(t *testing.T) {
 	const requestTimeout = 400 * time.Millisecond // every flight lasts at least 200ms
-	inner := newSFInner(func(ctx context.Context, _ int32) (adapter.Rows, error) {
+	inner := newSFInner(func(ctx context.Context, _ int32) ([]adapter.TupleRow, error) {
 		select {
 		case <-time.After(300 * time.Millisecond):
-			return &driverRows{data: [][]any{{"doc:1"}}}, nil
+			return tupleRows("doc:1"), nil
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
 	})
-	q := newSFReader(t, inner, requestTimeout).Querier(unspecified)
-	stmt := sfStmt("x")
+	r := newSFReader(t, inner, requestTimeout).Resolver(unspecified)
 
 	leaderCtx, cancelLeader := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancelLeader()
-	leader := goExec(leaderCtx, q, stmt)
+	leader := goResolve(leaderCtx, r, "x")
 	<-inner.started
 
 	longCtx, cancelLong := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelLong()
-	long := joinFollower(longCtx, q, stmt)
-	var short []<-chan sfResult
+	long := joinFollower(longCtx, r)
+	var short []<-chan callResult
 	for range 4 {
 		ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
 		defer cancel()
-		short = append(short, joinFollower(ctx, q, stmt))
+		short = append(short, joinFollower(ctx, r))
 	}
 
 	require.ErrorIs(t, receive(t, leader).err, context.DeadlineExceeded)
 	for _, ch := range short {
 		require.ErrorIs(t, receive(t, ch).err, context.DeadlineExceeded)
 	}
-	r := receive(t, long)
-	require.NoError(t, r.err)
-	require.Equal(t, []string{"doc:1"}, r.ids)
+	res := receive(t, long)
+	require.NoError(t, res.err)
+	require.Equal(t, []string{"doc:1"}, res.ids)
 }
 
-func TestSingleflightQuerierSharesErrorsWithoutRetry(t *testing.T) {
+func TestSingleflightResolverSharesErrorsWithoutRetry(t *testing.T) {
 	errBoom := errors.New("boom")
 	release := make(chan struct{})
-	inner := newSFInner(func(context.Context, int32) (adapter.Rows, error) {
+	inner := newSFInner(func(context.Context, int32) ([]adapter.TupleRow, error) {
 		<-release
 		return nil, errBoom
 	})
-	q := newSFReader(t, inner, time.Second).Querier(unspecified)
-	stmt := sfStmt("x")
+	r := newSFReader(t, inner, time.Second).Resolver(unspecified)
 
-	leader := goExec(context.Background(), q, stmt)
+	leader := goResolve(context.Background(), r, "x")
 	<-inner.started
-	follower := joinFollower(context.Background(), q, stmt)
+	follower := joinFollower(context.Background(), r)
 	close(release)
 
 	require.ErrorIs(t, receive(t, leader).err, errBoom)
@@ -484,114 +458,68 @@ func TestSingleflightQuerierSharesErrorsWithoutRetry(t *testing.T) {
 	require.EqualValues(t, 1, inner.calls.Load())
 }
 
-func TestSingleflightQuerierRecoversPanics(t *testing.T) {
+func TestSingleflightResolverRecoversPanics(t *testing.T) {
 	release := make(chan struct{})
-	inner := newSFInner(func(context.Context, int32) (adapter.Rows, error) {
+	inner := newSFInner(func(context.Context, int32) ([]adapter.TupleRow, error) {
 		<-release
-		panic("renderer bug")
+		panic("adapter bug")
 	})
-	q := newSFReader(t, inner, time.Second).Querier(unspecified)
-	stmt := sfStmt("x")
+	r := newSFReader(t, inner, time.Second).Resolver(unspecified)
 
-	leader := goExec(context.Background(), q, stmt)
+	leader := goResolve(context.Background(), r, "x")
 	<-inner.started
-	follower := joinFollower(context.Background(), q, stmt)
+	follower := joinFollower(context.Background(), r)
 	close(release)
 
-	require.ErrorContains(t, receive(t, leader).err, "renderer bug")
-	require.ErrorContains(t, receive(t, follower).err, "renderer bug")
+	require.ErrorContains(t, receive(t, leader).err, "adapter bug")
+	require.ErrorContains(t, receive(t, follower).err, "adapter bug")
 }
 
-func TestSingleflightQuerierBypass(t *testing.T) {
-	cases := []struct {
-		name        string
-		consistency openfgav1.ConsistencyPreference
-		stmt        *query.Statement
-	}{
-		{"higher consistency", openfgav1.ConsistencyPreference_HIGHER_CONSISTENCY, sfStmt("x")},
-		{"no columns", unspecified, &query.Statement{}},
-		{"unkeyable statement", unspecified, &query.Statement{Select: ast.Select{
-			Columns: []ast.Projection{ast.ColNode{Alias: "a", Name: ast.ColObjectID}},
-			Where:   ast.CompareNode{Left: ast.BindNode{Value: struct{}{}}},
-		}}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			rows := &driverRows{}
-			inner := newSFInner(func(context.Context, int32) (adapter.Rows, error) { return rows, nil })
-			q := newSFReader(t, inner, time.Second).Querier(tc.consistency)
-
-			for range 2 {
-				got, err := q.Execute(context.Background(), tc.stmt)
-				require.NoError(t, err)
-				require.Same(t, rows, got, "bypassed statements return the inner Rows unbuffered")
-			}
-			require.EqualValues(t, 2, inner.calls.Load())
-		})
-	}
-}
-
-func TestSingleflightQuerierCancelledCallerDoesNotExecute(t *testing.T) {
-	inner := newSFInner(func(context.Context, int32) (adapter.Rows, error) { return &driverRows{}, nil })
-	q := newSFReader(t, inner, time.Second).Querier(unspecified)
+func TestSingleflightResolverCancelledCallerDoesNotResolve(t *testing.T) {
+	inner := newSFInner(func(context.Context, int32) ([]adapter.TupleRow, error) { return nil, nil })
+	r := newSFReader(t, inner, time.Second).Resolver(unspecified)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := q.Execute(ctx, sfStmt("x"))
-	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorIs(t, resolve(ctx, r, "x").err, context.Canceled)
 	require.Zero(t, inner.calls.Load())
 }
 
-// Buffering a StaticRows would scan into *any, which StaticRows rejects, so this only passes if the
-// inner StaticRows is copied rather than buffered.
-func TestSingleflightQuerierCopiesStaticRows(t *testing.T) {
-	inner := newSFInner(func(context.Context, int32) (adapter.Rows, error) {
-		return adapter.NewStaticRows([][]any{{"doc:1"}, {"doc:2"}}), nil
-	})
-	q := newSFReader(t, inner, time.Second).Querier(unspecified)
-
-	r := execStrings(context.Background(), q, sfStmt("x"))
-	require.NoError(t, r.err)
-	require.Equal(t, []string{"doc:1", "doc:2"}, r.ids)
-}
-
-func TestSingleflightQuerierReleasesBoundedSlot(t *testing.T) {
+func TestSingleflightResolverReleasesBoundedSlot(t *testing.T) {
 	ds := mocks.NewMockOpenFGADatastore(gomock.NewController(t))
-	ds.EXPECT().Querier(gomock.Any()).Return(newSFInner(func(context.Context, int32) (adapter.Rows, error) {
-		return &driverRows{data: [][]any{{"doc:1"}}}, nil
+	ds.EXPECT().Resolver(gomock.Any()).Return(newSFInner(func(context.Context, int32) ([]adapter.TupleRow, error) {
+		return tupleRows("doc:1"), nil
 	})).AnyTimes()
 	bounded := NewBoundedTupleReader(ds, &Operation{Method: apimethod.Check, Concurrency: 1})
-	q := NewSingleflightTupleReader(bounded, &singleflight.Group{}, time.Second).Querier(unspecified)
+	r := NewSingleflightTupleReader(bounded, &singleflight.Group{}, time.Second).Resolver(unspecified)
 
-	held, err := q.Execute(context.Background(), sfStmt("a"))
-	require.NoError(t, err)
-	defer held.Close()
+	require.NoError(t, resolve(context.Background(), r, "a").err)
 
-	// With one slot, this only succeeds if buffering released the first statement's slot.
+	// With one slot, this only succeeds if the first call released its slot.
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	require.Equal(t, []string{"doc:1"}, execStrings(ctx, q, sfStmt("b")).ids)
+	require.Equal(t, []string{"doc:1"}, resolve(ctx, r, "b").ids)
 	require.EqualValues(t, 2, bounded.GetMetadata().DatastoreQueryCount)
 }
 
-func TestSingleflightQuerierNilInner(t *testing.T) {
-	require.Nil(t, newSFReader(t, nil, time.Second).Querier(unspecified))
+func TestSingleflightResolverNilInner(t *testing.T) {
+	require.Nil(t, newSFReader(t, nil, time.Second).Resolver(unspecified))
 }
 
-func TestSingleflightQuerierHigherConsistencyUsesInner(t *testing.T) {
+func TestSingleflightResolverHigherConsistencyUsesInner(t *testing.T) {
 	inner := newSFInner(nil)
-	got := newSFReader(t, inner, time.Second).Querier(openfgav1.ConsistencyPreference_HIGHER_CONSISTENCY)
+	got := newSFReader(t, inner, time.Second).Resolver(openfgav1.ConsistencyPreference_HIGHER_CONSISTENCY)
 	require.Same(t, inner, got)
 }
 
-// Without a deadline, a statement slower than the request timeout must still complete rather than
+// Without a deadline, a call slower than the request timeout must still complete rather than
 // time out and be retried by the same caller forever.
-func TestSingleflightQuerierCallerWithoutDeadlineCompletes(t *testing.T) {
+func TestSingleflightResolverCallerWithoutDeadlineCompletes(t *testing.T) {
 	const requestTimeout = 200 * time.Millisecond
-	slow := func(ctx context.Context, _ int32) (adapter.Rows, error) {
+	slow := func(ctx context.Context, _ int32) ([]adapter.TupleRow, error) {
 		select {
 		case <-time.After(3 * requestTimeout):
-			return &driverRows{data: [][]any{{"doc:1"}}}, nil
+			return tupleRows("doc:1"), nil
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
@@ -599,51 +527,50 @@ func TestSingleflightQuerierCallerWithoutDeadlineCompletes(t *testing.T) {
 
 	t.Run("alone", func(t *testing.T) {
 		inner := newSFInner(slow)
-		q := newSFReader(t, inner, requestTimeout).Querier(unspecified)
+		r := newSFReader(t, inner, requestTimeout).Resolver(unspecified)
 
-		r := receive(t, goExec(context.Background(), q, sfStmt("x")))
-		require.NoError(t, r.err)
-		require.Equal(t, []string{"doc:1"}, r.ids)
+		res := receive(t, goResolve(context.Background(), r, "x"))
+		require.NoError(t, res.err)
+		require.Equal(t, []string{"doc:1"}, res.ids)
 		require.EqualValues(t, 1, inner.calls.Load())
 	})
 
 	t.Run("after joining a flight that timed out", func(t *testing.T) {
 		inner := newSFInner(slow)
-		q := newSFReader(t, inner, requestTimeout).Querier(unspecified)
-		stmt := sfStmt("x")
+		r := newSFReader(t, inner, requestTimeout).Resolver(unspecified)
 
 		leaderCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 		defer cancel()
-		leader := goExec(leaderCtx, q, stmt)
+		leader := goResolve(leaderCtx, r, "x")
 		<-inner.started
-		follower := joinFollower(context.Background(), q, stmt)
+		follower := joinFollower(context.Background(), r)
 
 		require.ErrorIs(t, receive(t, leader).err, context.DeadlineExceeded)
-		r := receive(t, follower)
-		require.NoError(t, r.err)
-		require.Equal(t, []string{"doc:1"}, r.ids)
+		res := receive(t, follower)
+		require.NoError(t, res.err)
+		require.Equal(t, []string{"doc:1"}, res.ids)
 		require.EqualValues(t, 2, inner.calls.Load(), "the follower leads one retry, which has no deadline")
 	})
 }
 
-// The shared statement recovers a panic, so the request keeps using its bounded reader afterwards.
-func TestSingleflightQuerierPanicReleasesBoundedSlot(t *testing.T) {
-	inner := newSFInner(func(_ context.Context, call int32) (adapter.Rows, error) {
+// The shared call recovers a panic, so the request keeps using its bounded reader afterwards.
+func TestSingleflightResolverPanicReleasesBoundedSlot(t *testing.T) {
+	inner := newSFInner(func(_ context.Context, call int32) ([]adapter.TupleRow, error) {
 		if call == 1 {
-			panic("renderer bug")
+			panic("adapter bug")
 		}
-		return &driverRows{data: [][]any{{"doc:1"}}}, nil
+		return tupleRows("doc:1"), nil
 	})
 	ds := mocks.NewMockOpenFGADatastore(gomock.NewController(t))
-	ds.EXPECT().Querier(gomock.Any()).Return(inner).AnyTimes()
+	ds.EXPECT().Resolver(gomock.Any()).Return(inner).AnyTimes()
 	bounded := NewBoundedTupleReader(ds, &Operation{Method: apimethod.Check, Concurrency: 1})
-	q := NewSingleflightTupleReader(bounded, &singleflight.Group{}, time.Second).Querier(unspecified)
+	r := NewSingleflightTupleReader(bounded, &singleflight.Group{}, time.Second).Resolver(unspecified)
 
-	require.ErrorContains(t, execStrings(context.Background(), q, sfStmt("a")).err, "renderer bug")
+	require.ErrorContains(t, resolve(context.Background(), r, "a").err, "adapter bug")
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	r := execStrings(ctx, q, sfStmt("b"))
-	require.NoError(t, r.err, "the panicking statement's slot was released")
-	require.Equal(t, []string{"doc:1"}, r.ids)
+	res := resolve(ctx, r, "b")
+	require.NoError(t, res.err, "the panicking call's slot was released")
+	require.Equal(t, []string{"doc:1"}, res.ids)
 }

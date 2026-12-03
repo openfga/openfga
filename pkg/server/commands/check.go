@@ -254,11 +254,11 @@ func (q *CheckQueryV2) resolve(ctx context.Context, params *CheckCommandParams) 
 		)
 	}
 
-	// Outermost wrapper, so shared statements and their followers skip the layers below.
-	if q.sharedResources != nil && q.sharedResources.QuerierSingleflightGroup != nil {
+	// Outermost wrapper, so shared calls and their followers skip the layers below.
+	if q.sharedResources != nil && q.sharedResources.SubproblemSingleflightGroup != nil {
 		datastore = storagewrappers.NewSingleflightTupleReader(
 			datastore,
-			q.sharedResources.QuerierSingleflightGroup,
+			q.sharedResources.SubproblemSingleflightGroup,
 			q.upstreamTimeout,
 		)
 	}

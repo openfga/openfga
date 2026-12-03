@@ -13,27 +13,26 @@ import (
 	"github.com/openfga/openfga/pkg/server/config"
 	"github.com/openfga/openfga/pkg/storage"
 	"github.com/openfga/openfga/pkg/storage/adapter"
-	"github.com/openfga/openfga/pkg/storage/adapter/query"
+	"github.com/openfga/openfga/pkg/storage/adapter/ast"
 )
 
 var (
 	// ErrSharedTimeout wraps context.DeadlineExceeded so callers checking for timeouts still match.
-	errSharedTimeout = fmt.Errorf("shared Querier statement timed out: %w", context.DeadlineExceeded)
+	errSharedTimeout = fmt.Errorf("shared Resolve timed out: %w", context.DeadlineExceeded)
 	// ErrLeaderCanceled wraps context.Canceled so callers checking for cancellation still match.
-	errLeaderCanceled = fmt.Errorf("shared Querier statement canceled by its leader: %w", context.Canceled)
+	errLeaderCanceled = fmt.Errorf("shared Resolve canceled by its leader: %w", context.Canceled)
 
 	_ storage.RelationshipTupleReader = (*SingleflightTupleReader)(nil)
 )
 
-// SingleflightTupleReader makes concurrent identical Querier statements execute once, and
-// buffer + share their rows.
+// SingleflightTupleReader makes concurrent identical Resolve calls run once and share their result.
 type SingleflightTupleReader struct {
 	storage.RelationshipTupleReader
 	group          *singleflight.Group
 	requestTimeout time.Duration
 }
 
-// NewSingleflightTupleReader returns a reader whose Querier shares statements through group.
+// NewSingleflightTupleReader returns a reader whose Resolver shares calls through group.
 // `requestTimeout` <= 0 uses [config.DefaultRequestTimeout].
 func NewSingleflightTupleReader(
 	inner storage.RelationshipTupleReader,
@@ -50,41 +49,44 @@ func NewSingleflightTupleReader(
 	}
 }
 
-// Querier see [storage.RelationshipTupleReader].Querier.
-func (r *SingleflightTupleReader) Querier(consistency openfgav1.ConsistencyPreference) adapter.Querier {
-	inner := r.RelationshipTupleReader.Querier(consistency)
+// Resolver see [storage.RelationshipTupleReader].Resolver.
+func (r *SingleflightTupleReader) Resolver(consistency openfgav1.ConsistencyPreference) adapter.Resolver {
+	inner := r.RelationshipTupleReader.Resolver(consistency)
 	// Don't use singleflight for HIGHER_CONSISTENCY since an in-flight query may miss a write
 	// this request should see.
 	if inner == nil || consistency == openfgav1.ConsistencyPreference_HIGHER_CONSISTENCY {
 		return inner
 	}
-	return &sfQuerier{inner: inner, group: r.group, requestTimeout: r.requestTimeout}
+	return &sfResolver{inner: inner, group: r.group, requestTimeout: r.requestTimeout}
 }
 
-type sfQuerier struct {
-	inner          adapter.Querier
+type sfResolver struct {
+	inner          adapter.Resolver
 	group          *singleflight.Group
 	requestTimeout time.Duration
 }
 
-func (q *sfQuerier) Execute(ctx context.Context, stmt *query.Statement) (adapter.Rows, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	// We need to know the column count to buffer. If unset, skip singleflight.
-	if len(stmt.Select.Columns) == 0 {
-		return q.inner.Execute(ctx, stmt)
-	}
+// sfResult is shared by every caller of a flight, so its rows are read-only.
+type sfResult struct {
+	allowed bool
+	rows    []adapter.TupleRow
+}
 
-	key, err := stmt.Key()
-	if err != nil {
-		return q.inner.Execute(ctx, stmt)
+func (r *sfResolver) Resolve(
+	ctx context.Context,
+	storeID string,
+	subp ast.Subproblem,
+	subjectID string,
+	objectIDs ...string,
+) (bool, []adapter.TupleRow, error) {
+	if err := ctx.Err(); err != nil {
+		return false, nil, err
 	}
+	key := adapter.ResolveKey(storeID, subp, subjectID, objectIDs...)
 
 	for {
-		ch := q.group.DoChan(key, func() (any, error) {
-			// Set timeout, run query, buffer results, and return an adapter.StaticRows.
-			return q.load(ctx, stmt)
+		ch := r.group.DoChan(key, func() (any, error) {
+			return r.resolveWithOwnDeadline(ctx, storeID, subp, subjectID, objectIDs)
 		})
 
 		select {
@@ -95,43 +97,47 @@ func (q *sfQuerier) Execute(ctx context.Context, stmt *query.Statement) (adapter
 				continue
 			}
 			if res.Err != nil {
-				return nil, res.Err
+				return false, nil, res.Err
 			}
-			// Each caller copies the StaticRows, so it gets its own cursor over the shared rows.
-			rows, ok := res.Val.(adapter.StaticRows)
-			if !ok {
-				return nil, fmt.Errorf("singleflight: unexpected result type %T", res.Val)
-			}
-			return &rows, nil
+			out := res.Val.(sfResult)
+			// Callers share the backing array; clip cap so an append copies instead of writing into it.
+			return out.allowed, out.rows[:len(out.rows):len(out.rows)], nil
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return false, nil, ctx.Err()
 		}
 	}
 }
 
-// load runs with its own deadline instead of the leader's. The leader's cancellation is forwarded;
-// whether it reaches the datastore is up to the layers below (see ContextTracerWrapper).
-func (q *sfQuerier) load(ctx context.Context, stmt *query.Statement) (rows adapter.StaticRows, err error) {
+// resolveWithOwnDeadline calls r.inner.Resolve with a minimum time budget, so a ctx near its
+// deadline doesn't cut the call short for other callers waiting on its result. Canceling ctx
+// still cancels the call. If the call's own context ends, it returns errSharedTimeout or
+// errLeaderCanceled so other callers can retry.
+func (r *sfResolver) resolveWithOwnDeadline(
+	ctx context.Context,
+	storeID string,
+	subp ast.Subproblem,
+	subjectID string,
+	objectIDs []string,
+) (res sfResult, err error) {
 	// DoChan re-panics on its own goroutine, which would crash the process.
 	defer func() {
 		if p := recover(); p != nil {
-			rows, err = adapter.StaticRows{}, fmt.Errorf("singleflight: Querier panicked: %v", p)
+			res, err = sfResult{}, fmt.Errorf("singleflight: Resolver panicked: %v", p)
 		}
 	}()
 
 	// A derived context cannot outlive its parent's deadline, so remove deadline/cancellation and add our own.
-	qctx := context.WithoutCancel(ctx)
+	rctx := context.WithoutCancel(ctx)
 	var cancel context.CancelFunc
 	if deadline, ok := ctx.Deadline(); ok {
-		// The floor keeps a nearly expired leader from cutting the statement short for its followers.
-		qctx, cancel = context.WithTimeout(qctx, max(time.Until(deadline), q.requestTimeout/2))
+		// The floor keeps a nearly expired leader from cutting the call short for its followers.
+		rctx, cancel = context.WithTimeout(rctx, max(time.Until(deadline), r.requestTimeout/2))
 	} else {
-		// No deadline: a timeout would only be retried by this same caller, without end.
-		qctx, cancel = context.WithCancel(qctx)
+		rctx, cancel = context.WithCancel(rctx)
 	}
 	defer cancel()
-	// ContextTracerWrapper determines if cancellation should propagate to the datastore.
-	// Check for parent cancellation since we removed it, and cancel qctx if parent is cancelled.
+	// Check for parent cancellation since we removed it, and cancel rctx if parent is cancelled.
+	// ContextTracerWrapper will determine if cancellation should reach the datastore.
 	stop := context.AfterFunc(ctx, func() {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			cancel()
@@ -139,30 +145,15 @@ func (q *sfQuerier) load(ctx context.Context, stmt *query.Statement) (rows adapt
 	})
 	defer stop()
 
-	r, err := q.inner.Execute(qctx, stmt)
-	if err == nil {
-		rows, err = staticRows(r, len(stmt.Select.Columns))
-	}
+	allowed, rows, err := r.inner.Resolve(rctx, storeID, subp, subjectID, objectIDs...)
 	if err != nil {
-		// qctx.Err says why qctx ended; drivers wrap context errors inconsistently.
 		switch {
-		case errors.Is(qctx.Err(), context.DeadlineExceeded):
-			return adapter.StaticRows{}, errSharedTimeout
-		case errors.Is(qctx.Err(), context.Canceled):
-			return adapter.StaticRows{}, errLeaderCanceled
+		case errors.Is(rctx.Err(), context.DeadlineExceeded):
+			return sfResult{}, errSharedTimeout
+		case errors.Is(rctx.Err(), context.Canceled):
+			return sfResult{}, errLeaderCanceled
 		}
+		return sfResult{}, err
 	}
-	return rows, err
-}
-
-// staticRows returns rows as a StaticRows, buffering it unless it already is one.
-func staticRows(rows adapter.Rows, cols int) (adapter.StaticRows, error) {
-	if s, ok := rows.(*adapter.StaticRows); ok {
-		return *s, nil
-	}
-	data, err := adapter.BufferRows(rows, cols)
-	if err != nil {
-		return adapter.StaticRows{}, err
-	}
-	return *adapter.NewStaticRows(data), nil
+	return sfResult{allowed: allowed, rows: rows}, nil
 }

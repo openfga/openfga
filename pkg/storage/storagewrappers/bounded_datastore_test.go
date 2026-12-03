@@ -3,6 +3,7 @@ package storagewrappers
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -305,27 +306,26 @@ func TestBoundedResolverCountsItems(t *testing.T) {
 	require.Equal(t, uint64(3), b.GetMetadata().DatastoreItemCount)
 }
 
-// panickingQuerier panics on its first Execute and returns rows afterwards.
-type panickingQuerier struct{ calls atomic.Int32 }
+// panickingResolver panics on its first Resolve and succeeds afterwards.
+type panickingResolver struct{ calls atomic.Int32 }
 
-func (q *panickingQuerier) Execute(context.Context, *query.Statement) (adapter.Rows, error) {
-	if q.calls.Add(1) == 1 {
+func (r *panickingResolver) Resolve(context.Context, string, ast.Subproblem, string, ...string) (bool, []adapter.TupleRow, error) {
+	if r.calls.Add(1) == 1 {
 		panic("boom")
 	}
-	return &fakeRows{}, nil
+	return true, nil, nil
 }
 
-func TestBoundedQuerierReleasesSlotOnPanic(t *testing.T) {
+func TestBoundedResolverReleasesSlotOnPanic(t *testing.T) {
 	ds := mocks.NewMockOpenFGADatastore(gomock.NewController(t))
-	ds.EXPECT().Querier(gomock.Any()).Return(&panickingQuerier{}).AnyTimes()
-	q := NewBoundedTupleReader(ds, &Operation{Method: apimethod.Check, Concurrency: 1}).
-		Querier(openfgav1.ConsistencyPreference_UNSPECIFIED)
+	ds.EXPECT().Resolver(gomock.Any()).Return(&panickingResolver{}).AnyTimes()
+	r := NewBoundedTupleReader(ds, &Operation{Method: apimethod.Check, Concurrency: 1}).
+		Resolver(openfgav1.ConsistencyPreference_UNSPECIFIED)
 
-	require.PanicsWithValue(t, "boom", func() { _, _ = q.Execute(context.Background(), &query.Statement{}) })
+	require.PanicsWithValue(t, "boom", func() { _, _, _ = r.Resolve(context.Background(), "store", ast.Subproblem{}, "anne", "1") })
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	rows, err := q.Execute(ctx, &query.Statement{})
+	_, _, err := r.Resolve(ctx, "store", ast.Subproblem{}, "anne", "1")
 	require.NoError(t, err, "the only slot must be free again")
-	require.NoError(t, rows.Close())
 }
