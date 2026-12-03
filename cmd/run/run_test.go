@@ -1663,6 +1663,64 @@ func TestParseConfigLatestAuthorizationModelCacheTTLFromEnv(t *testing.T) {
 	require.Equal(t, 9*time.Second, cfg.Datastore.LatestAuthorizationModelCacheTTL)
 }
 
+func TestParseConfigOIDCValidSigningAlgorithms(t *testing.T) {
+	expected := []string{"ES256", "RS256"}
+
+	execRun := func(t *testing.T, args ...string) {
+		t.Helper()
+		runCmd := NewRunCommand()
+		runCmd.RunE = func(cmd *cobra.Command, _ []string) error {
+			return nil
+		}
+		rootCmd := cmd.NewRootCommand()
+		rootCmd.AddCommand(runCmd)
+		rootCmd.SetArgs(append([]string{"run"}, args...))
+		require.NoError(t, rootCmd.Execute())
+	}
+
+	t.Run("flag", func(t *testing.T) {
+		viper.Reset()
+		t.Cleanup(viper.Reset)
+		util.PrepareTempConfigDir(t)
+
+		execRun(t, "--authn-oidc-valid-signing-algorithms", "ES256,RS256")
+
+		cfg, err := ReadConfig()
+		require.NoError(t, err)
+		require.Equal(t, expected, cfg.Authn.ValidSigningAlgorithms)
+	})
+
+	t.Run("env", func(t *testing.T) {
+		viper.Reset()
+		t.Cleanup(viper.Reset)
+		util.PrepareTempConfigDir(t)
+		t.Setenv("OPENFGA_AUTHN_OIDC_VALID_SIGNING_ALGORITHMS", "ES256,RS256")
+
+		execRun(t)
+
+		cfg, err := ReadConfig()
+		require.NoError(t, err)
+		require.Equal(t, expected, cfg.Authn.ValidSigningAlgorithms)
+	})
+
+	t.Run("yaml", func(t *testing.T) {
+		viper.Reset()
+		t.Cleanup(viper.Reset)
+		util.PrepareTempConfigFile(t, `authn:
+    oidc:
+        validSigningAlgorithms:
+            - ES256
+            - RS256
+`)
+
+		execRun(t)
+
+		cfg, err := ReadConfig()
+		require.NoError(t, err)
+		require.Equal(t, expected, cfg.Authn.ValidSigningAlgorithms)
+	})
+}
+
 func TestRunCommandConfigIsMerged(t *testing.T) {
 	config := `datastore:
     engine: postgres
