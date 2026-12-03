@@ -9,17 +9,23 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"fmt"
 	"math/big"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/health"
 	healthv1pb "google.golang.org/grpc/health/grpc_health_v1"
+
+	"github.com/openfga/openfga/cmd"
+	"github.com/openfga/openfga/cmd/util"
 )
 
 func TestMain(m *testing.M) {
@@ -99,6 +105,57 @@ func execute(t *testing.T, args ...string) (string, error) {
 	return out.String(), err
 }
 
+// recordingHealthServer reports SERVING and records whether it was checked.
+type recordingHealthServer struct {
+	healthv1pb.UnimplementedHealthServer
+	checked atomic.Bool
+}
+
+func (s *recordingHealthServer) Check(context.Context, *healthv1pb.HealthCheckRequest) (*healthv1pb.HealthCheckResponse, error) {
+	s.checked.Store(true)
+	return &healthv1pb.HealthCheckResponse{Status: healthv1pb.HealthCheckResponse_SERVING}, nil
+}
+
+// startRecordingServer starts a recordingHealthServer, with TLS when tlsEnabled is true, and
+// returns it with its address.
+func startRecordingServer(t *testing.T, tlsEnabled bool) (*recordingHealthServer, string) {
+	t.Helper()
+
+	srv := &recordingHealthServer{}
+	var opts []grpc.ServerOption
+	if tlsEnabled {
+		opts = append(opts, grpc.Creds(selfSignedTLSCreds(t)))
+	}
+
+	return srv, "127.0.0.1:" + startServer(t, srv, opts...)
+}
+
+// writeConfigFile writes a config.yaml with the gRPC address and TLS setting where the root
+// command looks for it.
+func writeConfigFile(t *testing.T, addr string, tlsEnabled bool) {
+	t.Helper()
+
+	util.PrepareTempConfigFile(t, fmt.Sprintf("grpc:\n  addr: %q\n  tls:\n    enabled: %t\n", addr, tlsEnabled))
+}
+
+// executeFromRoot runs the command under the root command, which loads the config file, as the
+// openfga binary does.
+func executeFromRoot(t *testing.T, args ...string) error {
+	t.Helper()
+
+	// The root command and the flag bindings use the global viper instance.
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+
+	rootCmd := cmd.NewRootCommand()
+	rootCmd.AddCommand(NewHealthcheckCommand())
+	rootCmd.SetOut(&bytes.Buffer{})
+	rootCmd.SetErr(&bytes.Buffer{})
+	rootCmd.SetArgs(append([]string{"healthcheck"}, args...))
+
+	return rootCmd.Execute()
+}
+
 func TestHealthcheck(t *testing.T) {
 	t.Run("serving", func(t *testing.T) {
 		port := startServer(t, newHealthServer(healthv1pb.HealthCheckResponse_SERVING))
@@ -171,6 +228,43 @@ func TestHealthcheck(t *testing.T) {
 	t.Run("rejects_args", func(t *testing.T) {
 		_, err := execute(t, "extra")
 		require.Error(t, err)
+	})
+}
+
+// TestHealthcheckConfigSources checks that, as with the run command, the gRPC settings are read from
+// the config file, environment variables override the file, and flags override both. Each source
+// points at its own server and the sources disagree on TLS, so the check only succeeds against the
+// expected server when both settings come from the source with the highest precedence.
+func TestHealthcheckConfigSources(t *testing.T) {
+	t.Run("config_file", func(t *testing.T) {
+		fileSrv, fileAddr := startRecordingServer(t, true)
+		writeConfigFile(t, fileAddr, true)
+
+		require.NoError(t, executeFromRoot(t))
+		require.True(t, fileSrv.checked.Load())
+	})
+
+	t.Run("env_overrides_config_file", func(t *testing.T) {
+		_, fileAddr := startRecordingServer(t, true)
+		envSrv, envAddr := startRecordingServer(t, false)
+		writeConfigFile(t, fileAddr, true)
+		t.Setenv("OPENFGA_GRPC_ADDR", envAddr)
+		t.Setenv("OPENFGA_GRPC_TLS_ENABLED", "false")
+
+		require.NoError(t, executeFromRoot(t))
+		require.True(t, envSrv.checked.Load())
+	})
+
+	t.Run("flags_override_env_and_config_file", func(t *testing.T) {
+		_, fileAddr := startRecordingServer(t, true)
+		_, envAddr := startRecordingServer(t, true)
+		flagSrv, flagAddr := startRecordingServer(t, false)
+		writeConfigFile(t, fileAddr, true)
+		t.Setenv("OPENFGA_GRPC_ADDR", envAddr)
+		t.Setenv("OPENFGA_GRPC_TLS_ENABLED", "true")
+
+		require.NoError(t, executeFromRoot(t, "--grpc-addr", flagAddr, "--grpc-tls-enabled=false"))
+		require.True(t, flagSrv.checked.Load())
 	})
 }
 
