@@ -3,6 +3,7 @@ package storagewrappers
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -303,4 +304,28 @@ func TestBoundedResolverCountsItems(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Equal(t, uint64(3), b.GetMetadata().DatastoreItemCount)
+}
+
+// panickingResolver panics on its first Resolve and succeeds afterwards.
+type panickingResolver struct{ calls atomic.Int32 }
+
+func (r *panickingResolver) Resolve(context.Context, string, ast.Subproblem, string, ...string) (bool, []adapter.TupleRow, error) {
+	if r.calls.Add(1) == 1 {
+		panic("boom")
+	}
+	return true, nil, nil
+}
+
+func TestBoundedResolverReleasesSlotOnPanic(t *testing.T) {
+	ds := mocks.NewMockOpenFGADatastore(gomock.NewController(t))
+	ds.EXPECT().Resolver(gomock.Any()).Return(&panickingResolver{}).AnyTimes()
+	r := NewBoundedTupleReader(ds, &Operation{Method: apimethod.Check, Concurrency: 1}).
+		Resolver(openfgav1.ConsistencyPreference_UNSPECIFIED)
+
+	require.PanicsWithValue(t, "boom", func() { _, _, _ = r.Resolve(context.Background(), "store", ast.Subproblem{}, "anne", "1") })
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, _, err := r.Resolve(ctx, "store", ast.Subproblem{}, "anne", "1")
+	require.NoError(t, err, "the only slot must be free again")
 }

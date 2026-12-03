@@ -57,6 +57,10 @@ type SharedDatastoreResources struct {
 	Logger                logger.Logger
 	SharedIteratorStorage *sharediterator.Storage
 
+	// SubproblemSingleflightGroup shares concurrent identical subproblem queries only.
+	// Separate from SingleflightGroup to avoid contention.
+	SubproblemSingleflightGroup *singleflight.Group
+
 	// V2 iterator cache settings - used by CheckQueryV2 to wrap datastore with shared singleflight
 	V2IteratorCacheEnabled bool
 	V2IteratorCacheTTL     time.Duration
@@ -74,11 +78,12 @@ func NewSharedDatastoreResources(
 	defaultCacheController := cachecontroller.NewNoopCacheController()
 
 	s := &SharedDatastoreResources{
-		WaitGroup:         &sync.WaitGroup{},
-		SingleflightGroup: sharedSf,
-		ServerCtx:         sharedCtx,
-		CacheController:   defaultCacheController,
-		Logger:            logger.NewNoopLogger(),
+		WaitGroup:                   &sync.WaitGroup{},
+		SingleflightGroup:           sharedSf,
+		SubproblemSingleflightGroup: &singleflight.Group{},
+		ServerCtx:                   sharedCtx,
+		CacheController:             defaultCacheController,
+		Logger:                      logger.NewNoopLogger(),
 		SharedIteratorStorage: sharediterator.NewSharedIteratorDatastoreStorage(
 			sharediterator.WithSharedIteratorDatastoreStorageLimit(
 				int(settings.SharedIteratorLimit))),
