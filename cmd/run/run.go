@@ -489,7 +489,7 @@ func (s *ServerContext) telemetryConfig(config *serverconfig.Config) func(contex
 	}
 }
 
-func (s *ServerContext) checkPlanner(config *serverconfig.Config) planner.Manager {
+func (s *ServerContext) plannerConfig(config *serverconfig.Config) planner.Manager {
 	if s.Planner != nil {
 		return s.Planner
 	}
@@ -1124,7 +1124,7 @@ func (s *ServerContext) Run(ctx context.Context, config *serverconfig.Config) er
 		server.WithMaxConcurrentChecksPerBatchCheck(config.MaxConcurrentChecksPerBatchCheck),
 		server.WithSharedIteratorEnabled(config.SharedIterator.Enabled),
 		server.WithSharedIteratorLimit(config.SharedIterator.Limit),
-		server.WithPlanner(s.checkPlanner(config)),
+		server.WithPlanner(s.plannerConfig(config)),
 		// The shared iterator watchdog timeout is set to config.RequestTimeout + 2 seconds
 		// to provide a small buffer for operations that might slightly exceed the request timeout.
 		server.WithSharedIteratorTTL(config.RequestTimeout+2*time.Second),

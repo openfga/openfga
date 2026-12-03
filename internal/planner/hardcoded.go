@@ -25,7 +25,7 @@ var (
 )
 
 // NewHardcodedPlanner returns a HardcodedPlanner that, for every key, selects the first strategy in
-// preference that is among the candidates. Select panics if none of them are candidates.
+// preference that is among the candidates.
 func NewHardcodedPlanner(preference ...string) *HardcodedPlanner {
 	return &HardcodedPlanner{preference: preference, selected: map[string]int{}}
 }
@@ -38,6 +38,8 @@ func (p *HardcodedPlanner) GetPlanSelector(_ keys.Key) Selector {
 // Stop is a no-op; HardcodedPlanner holds no background resources.
 func (p *HardcodedPlanner) Stop() {}
 
+// Select returns the first strategy in preference that is among resolvers, recording the selection.
+// It panics if none of the preferred strategies are candidates.
 func (p *HardcodedPlanner) Select(resolvers map[string]*PlanConfig) *PlanConfig {
 	for _, name := range p.preference {
 		if plan, ok := resolvers[name]; ok {

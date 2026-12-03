@@ -24,6 +24,7 @@ import (
 	parser "github.com/openfga/language/pkg/go/transformer"
 
 	"github.com/openfga/openfga/cmd/run"
+	internalcheck "github.com/openfga/openfga/internal/check"
 	"github.com/openfga/openfga/internal/mocks"
 	"github.com/openfga/openfga/internal/planner"
 	"github.com/openfga/openfga/pkg/logger"
@@ -77,9 +78,12 @@ func runMatrixWithEngine(t *testing.T, engine string) {
 	}
 	// Force the check planner to choose strategies, rather than rely on sampling, and
 	// record what they selected so we can verify the forced strategies actually ran.
-	forceDefault := func() *planner.HardcodedPlanner { return planner.NewHardcodedPlanner("default") }
+	// The strategy names come from internal/check; internal/graph uses identical unexported names.
+	forceDefault := func() *planner.HardcodedPlanner {
+		return planner.NewHardcodedPlanner(internalcheck.DefaultStrategyName)
+	}
 	forceSpecialized := func() *planner.HardcodedPlanner {
-		return planner.NewHardcodedPlanner("weight2", "recursive", "default")
+		return planner.NewHardcodedPlanner(internalcheck.WeightTwoStrategyName, internalcheck.RecursiveStrategyName, internalcheck.DefaultStrategyName)
 	}
 
 	cases := []struct {
@@ -97,10 +101,10 @@ func runMatrixWithEngine(t *testing.T, engine string) {
 			},
 		},
 		{name: "with weighted graph", experimentals: weightedGraph},
-		{name: "with optimizations forced default", experimentals: optimizations, planner: forceDefault(), wantSelected: []string{"default"}},
-		{name: "with optimizations forced specialized", experimentals: optimizations, planner: forceSpecialized(), wantSelected: []string{"weight2", "recursive"}},
-		{name: "with weighted graph forced default", experimentals: weightedGraph, planner: forceDefault(), wantSelected: []string{"default"}},
-		{name: "with weighted graph forced specialized", experimentals: weightedGraph, planner: forceSpecialized(), wantSelected: []string{"weight2", "recursive"}},
+		{name: "with optimizations forced default", experimentals: optimizations, planner: forceDefault(), wantSelected: []string{internalcheck.DefaultStrategyName}},
+		{name: "with optimizations forced specialized", experimentals: optimizations, planner: forceSpecialized(), wantSelected: []string{internalcheck.WeightTwoStrategyName, internalcheck.RecursiveStrategyName}},
+		{name: "with weighted graph forced default", experimentals: weightedGraph, planner: forceDefault(), wantSelected: []string{internalcheck.DefaultStrategyName}},
+		{name: "with weighted graph forced specialized", experimentals: weightedGraph, planner: forceSpecialized(), wantSelected: []string{internalcheck.WeightTwoStrategyName, internalcheck.RecursiveStrategyName}},
 	}
 
 	for _, tc := range cases {
