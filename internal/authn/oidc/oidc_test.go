@@ -851,3 +851,66 @@ func TestRemoteOidcAuthenticator_Authenticate_ES256(t *testing.T) {
 		require.ErrorContains(t, err, "invalid claims")
 	})
 }
+
+// TestRemoteOidcAuthenticator_Authenticate_ES256_RealJWKS runs an ES256 token
+// through the production discovery and JWKS fetch path, without injecting keys.
+func TestRemoteOidcAuthenticator_Authenticate_ES256_RealJWKS(t *testing.T) {
+	withRealFetchJWK(t)
+
+	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	pub := privateKey.PublicKey
+
+	var srv *httptest.Server
+	mux := http.NewServeMux()
+	mux.HandleFunc("/jwks", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{
+			"kty": "EC",
+			"use": "sig",
+			"alg": "ES256",
+			"kid": "kid_ec",
+			"crv": "P-256",
+			"x":   base64.RawURLEncoding.EncodeToString(pub.X.FillBytes(make([]byte, 32))),
+			"y":   base64.RawURLEncoding.EncodeToString(pub.Y.FillBytes(make([]byte, 32))),
+		}}})
+	})
+	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"issuer":   srv.URL,
+			"jwks_uri": srv.URL + "/jwks",
+		})
+	})
+	srv = httptest.NewServer(mux)
+	defer srv.Close()
+
+	jwtToken := jwt.NewWithClaims(jwt.SigningMethodES256, jwt.MapClaims{
+		"iss": srv.URL,
+		"aud": "aud",
+		"sub": "ec-user",
+		"exp": time.Now().Add(10 * time.Minute).Unix(),
+	})
+	jwtToken.Header["kid"] = "kid_ec"
+	signed, err := jwtToken.SignedString(privateKey)
+	require.NoError(t, err)
+
+	t.Run("accepted_when_configured", func(t *testing.T) {
+		oidc, err := NewRemoteOidcAuthenticator(srv.URL, nil, "aud", nil, nil, []string{"ES256"})
+		require.NoError(t, err)
+		defer oidc.Close()
+
+		principal, err := oidc.Authenticate(generateContext(signed))
+		require.NoError(t, err)
+		require.Equal(t, "ec-user", principal.Subject)
+	})
+
+	t.Run("rejected_by_default", func(t *testing.T) {
+		oidc, err := NewRemoteOidcAuthenticator(srv.URL, nil, "aud", nil, nil, nil)
+		require.NoError(t, err)
+		defer oidc.Close()
+
+		_, err = oidc.Authenticate(generateContext(signed))
+		require.Error(t, err)
+	})
+}
