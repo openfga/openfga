@@ -4,6 +4,7 @@ package logger
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"time"
@@ -34,6 +35,9 @@ type Logger interface {
 	DebugWithContext(context.Context, string, ...zap.Field)
 	InfoWithContext(context.Context, string, ...zap.Field)
 	WarnWithContext(context.Context, string, ...zap.Field)
+	// ErrorWithContext logs at error level with request context. Implementations
+	// are expected to extract and attach ctxzap tags from ctx (as relied on by
+	// pkg/middleware/logging).
 	ErrorWithContext(context.Context, string, ...zap.Field)
 	PanicWithContext(context.Context, string, ...zap.Field)
 	FatalWithContext(context.Context, string, ...zap.Field)
@@ -101,7 +105,7 @@ func (l *ZapLogger) withContextField(ctx context.Context, fields []zap.Field) []
 	if !l.hasOTELCore {
 		return fields
 	}
-	return append(fields, zap.Any(ctxFieldKey, ctx))
+	return append(fields[:len(fields):len(fields)], zap.Any(ctxFieldKey, ctx))
 }
 
 func (l *ZapLogger) DebugWithContext(ctx context.Context, msg string, fields ...zap.Field) {
@@ -117,7 +121,7 @@ func (l *ZapLogger) WarnWithContext(ctx context.Context, msg string, fields ...z
 }
 
 func (l *ZapLogger) ErrorWithContext(ctx context.Context, msg string, fields ...zap.Field) {
-	fields = append(fields, ctxzap.TagsToFields(ctx)...)
+	fields = append(fields[:len(fields):len(fields)], ctxzap.TagsToFields(ctx)...)
 	l.Logger.Error(msg, l.withContextField(ctx, fields)...)
 }
 
@@ -229,6 +233,7 @@ func NewLogger(options ...OptionLogger) (*ZapLogger, error) {
 	cfg.OutputPaths = logOptions.outputPaths
 	cfg.EncoderConfig.TimeKey = "timestamp"
 	cfg.EncoderConfig.CallerKey = "" // remove the "caller" field
+	cfg.DisableCaller = true
 	cfg.DisableStacktrace = true
 
 	// Capture the production sampling policy. When an OTEL core is present the
@@ -244,7 +249,6 @@ func NewLogger(options ...OptionLogger) (*ZapLogger, error) {
 
 	if logOptions.format == "text" {
 		cfg.Encoding = "console"
-		cfg.DisableCaller = true
 		cfg.EncoderConfig.EncodeLevel = zapcore.CapitalColorLevelEncoder
 		cfg.EncoderConfig.EncodeTime = zapcore.ISO8601TimeEncoder
 	} else { // Json
@@ -271,7 +275,7 @@ func NewLogger(options ...OptionLogger) (*ZapLogger, error) {
 		// The otelzap core enables all levels by default (filtering is deferred
 		// to the OTEL SDK), so raise it to the configured level to keep OTLP
 		// export consistent with stdout.
-		otelCore, err := zapcore.NewIncreaseLevelCore(logOptions.otelCore, level)
+		otelCore, err := zapcore.NewIncreaseLevelCore(&rawMessageCore{Core: logOptions.otelCore}, level)
 		if err != nil {
 			return nil, fmt.Errorf("failed to apply log level to the OTEL core: %w", err)
 		}
@@ -349,6 +353,55 @@ func filterContextFields(fields []zapcore.Field) []zapcore.Field {
 		}
 	}
 	return filtered
+}
+
+// rawMessageCore wraps an OTEL zapcore.Core and converts zap.Reflect fields
+// holding json.RawMessage into zap.String fields so OTLP exports readable JSON
+// strings instead of byte-int arrays while stdout keeps embedded JSON objects.
+type rawMessageCore struct {
+	zapcore.Core
+}
+
+func (c *rawMessageCore) With(fields []zapcore.Field) zapcore.Core {
+	return &rawMessageCore{Core: c.Core.With(convertRawMessageFields(fields))}
+}
+
+func (c *rawMessageCore) Check(entry zapcore.Entry, ce *zapcore.CheckedEntry) *zapcore.CheckedEntry {
+	if c.Enabled(entry.Level) {
+		return ce.AddCore(entry, c)
+	}
+	return ce
+}
+
+func (c *rawMessageCore) Write(entry zapcore.Entry, fields []zapcore.Field) error {
+	return c.Core.Write(entry, convertRawMessageFields(fields))
+}
+
+func convertRawMessageFields(fields []zapcore.Field) []zapcore.Field {
+	needsConvert := false
+	for _, f := range fields {
+		if f.Type == zapcore.ReflectType {
+			if _, ok := f.Interface.(json.RawMessage); ok {
+				needsConvert = true
+				break
+			}
+		}
+	}
+	if !needsConvert {
+		return fields
+	}
+
+	converted := make([]zapcore.Field, len(fields))
+	for i, f := range fields {
+		if f.Type == zapcore.ReflectType {
+			if raw, ok := f.Interface.(json.RawMessage); ok {
+				converted[i] = zap.String(f.Key, string(raw))
+				continue
+			}
+		}
+		converted[i] = f
+	}
+	return converted
 }
 
 func MustNewLogger(logFormat, logLevel, logTimestampFormat string) *ZapLogger {

@@ -3,16 +3,21 @@ package logger
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
+	grpc_ctxtags "github.com/grpc-ecosystem/go-grpc-middleware/tags"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/contrib/bridges/otelzap"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/log/logtest"
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
@@ -389,4 +394,176 @@ func TestWithFields(t *testing.T) {
 	logger.Info(testMessage)
 	parentMessage := logs.All()[1]
 	require.Empty(t, parentMessage.ContextMap())
+}
+
+func TestOTELCoreConvertsRawMessage(t *testing.T) {
+	recorder := logtest.NewRecorder()
+	core := otelzap.NewCore("openfga", otelzap.WithLoggerProvider(recorder))
+	out := filepath.Join(t.TempDir(), "out.log")
+
+	l, err := NewLogger(
+		WithFormat("json"),
+		WithLevel("info"),
+		WithOTELCore(core),
+		WithOutputPaths(out),
+	)
+	require.NoError(t, err)
+
+	child := l.With(zap.Reflect("persistent_raw", json.RawMessage(`{"p":1}`)))
+	child.InfoWithContext(
+		context.Background(),
+		"raw",
+		zap.Reflect("raw_request", json.RawMessage(`{"a":1}`)),
+	)
+
+	// OTLP receives JSON strings rather than byte-int arrays.
+	records := allRecords(recorder.Result())
+	require.Len(t, records, 1)
+
+	attrs := make(map[string]attribute.Value, len(records[0].Attributes))
+	for _, kv := range records[0].Attributes {
+		attrs[string(kv.Key)] = kv.Value
+	}
+	require.Contains(t, attrs, "persistent_raw")
+	require.Equal(t, attribute.STRING, attrs["persistent_raw"].Type())
+	require.Equal(t, `{"p":1}`, attrs["persistent_raw"].AsString())
+
+	require.Contains(t, attrs, "raw_request")
+	require.Equal(t, attribute.STRING, attrs["raw_request"].Type())
+	require.Equal(t, `{"a":1}`, attrs["raw_request"].AsString())
+
+	// Stdout still emits embedded JSON objects.
+	data, err := os.ReadFile(out)
+	require.NoError(t, err)
+	var line struct {
+		PersistentRaw json.RawMessage `json:"persistent_raw"`
+		RawRequest    json.RawMessage `json:"raw_request"`
+	}
+	require.NoError(t, json.Unmarshal(bytes.TrimSpace(data), &line))
+	require.Equal(t, `{"p":1}`, string(line.PersistentRaw))
+	require.Equal(t, `{"a":1}`, string(line.RawRequest))
+
+	// With no json.RawMessage field present, convertRawMessageFields does not copy.
+	plain := []zapcore.Field{zap.String("a", "1"), zap.Reflect("b", struct{ X int }{X: 1})}
+	got := convertRawMessageFields(plain)
+	require.Equal(t, &plain[0], &got[0])
+}
+
+func TestJSONFormatOTELNoCallerAttributes(t *testing.T) {
+	recorder := logtest.NewRecorder()
+	core := otelzap.NewCore("openfga", otelzap.WithLoggerProvider(recorder))
+
+	l, err := NewLogger(
+		WithFormat("json"),
+		WithLevel("info"),
+		WithOTELCore(core),
+		WithOutputPaths(filepath.Join(t.TempDir(), "out.log")),
+	)
+	require.NoError(t, err)
+
+	l.InfoWithContext(context.Background(), "hello")
+
+	records := allRecords(recorder.Result())
+	require.Len(t, records, 1)
+	for _, attr := range records[0].Attributes {
+		require.Falsef(t, strings.HasPrefix(string(attr.Key), "code."),
+			"unexpected caller attribute %q=%v", attr.Key, attr.Value)
+	}
+}
+
+func TestWithContextConcurrentSharedSlice(t *testing.T) {
+	const workers = 20
+
+	t.Run("with OTEL core", func(t *testing.T) {
+		l, recorder := newOTELTestLogger(t, "info")
+
+		sentinel := zap.String("sentinel", "untouched")
+		backing := []zap.Field{zap.String("shared", "v"), sentinel, sentinel, sentinel}
+		shared := backing[:1]
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for i := range workers {
+			go func(id int) {
+				defer wg.Done()
+				<-start
+
+				spanCtx := trace.NewSpanContext(trace.SpanContextConfig{
+					TraceID:    trace.TraceID{byte(id + 1)},
+					SpanID:     trace.SpanID{byte(id + 1)},
+					TraceFlags: trace.FlagsSampled,
+				})
+				ctx := trace.ContextWithSpanContext(context.Background(), spanCtx)
+				ctx = grpc_ctxtags.SetInContext(ctx, grpc_ctxtags.NewTags().Set("worker", id))
+
+				l.InfoWithContext(ctx, fmt.Sprintf("info-%d", id), shared...)
+				l.ErrorWithContext(ctx, fmt.Sprintf("error-%d", id), shared...)
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		// Caller's spare-capacity backing array must not be modified.
+		require.Equal(t, sentinel, backing[1])
+		require.Equal(t, sentinel, backing[2])
+		require.Equal(t, sentinel, backing[3])
+
+		// Every emitted record must retain its own worker's span context.
+		records := allRecords(recorder.Result())
+		require.Len(t, records, 2*workers)
+
+		for _, rec := range records {
+			body := rec.Body.AsString()
+			prefix, idStr, ok := strings.Cut(body, "-")
+			require.True(t, ok, "unexpected body %q", body)
+			id, err := strconv.Atoi(idStr)
+			require.NoError(t, err)
+
+			gotSpanCtx := trace.SpanContextFromContext(rec.Context)
+			require.Equal(t, trace.TraceID{byte(id + 1)}, gotSpanCtx.TraceID())
+			require.Equal(t, trace.SpanID{byte(id + 1)}, gotSpanCtx.SpanID())
+
+			if prefix == "error" {
+				foundWorkerTag := false
+				for _, attr := range rec.Attributes {
+					if string(attr.Key) == "worker" {
+						require.Equal(t, int64(id), attr.Value.AsInt64())
+						foundWorkerTag = true
+					}
+				}
+				require.True(t, foundWorkerTag, "missing ctxzap worker tag on %q", body)
+			}
+		}
+	})
+
+	t.Run("ErrorWithContext without OTEL core", func(t *testing.T) {
+		l, err := NewLogger(
+			WithLevel("info"),
+			WithOutputPaths(filepath.Join(t.TempDir(), "out.log")),
+		)
+		require.NoError(t, err)
+
+		sentinel := zap.String("sentinel", "untouched")
+		backing := []zap.Field{zap.String("shared", "v"), sentinel, sentinel}
+		shared := backing[:1]
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for i := range workers {
+			go func(id int) {
+				defer wg.Done()
+				<-start
+
+				ctx := grpc_ctxtags.SetInContext(context.Background(), grpc_ctxtags.NewTags().Set("worker", id))
+				l.ErrorWithContext(ctx, fmt.Sprintf("err-%d", id), shared...)
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		require.Equal(t, sentinel, backing[1])
+		require.Equal(t, sentinel, backing[2])
+	})
 }

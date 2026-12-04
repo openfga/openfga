@@ -239,15 +239,25 @@ func countRecordAttr(record sdklog.Record, key string) int {
 	return count
 }
 
-func recordAttrString(record sdklog.Record, key string) string {
-	value := ""
+func recordAttr(record sdklog.Record, key string) (attribute.Value, bool) {
+	var (
+		val   attribute.Value
+		found bool
+	)
 	record.WalkAttributes(func(kv attribute.KeyValue) bool {
 		if string(kv.Key) == key {
-			value = kv.Value.AsString()
+			val = kv.Value
+			found = true
+			return false
 		}
 		return true
 	})
-	return value
+	return val, found
+}
+
+func recordAttrString(record sdklog.Record, key string) string {
+	val, _ := recordAttr(record, key)
+	return val.AsString()
 }
 
 func TestLoggingInterceptor_Correlation(t *testing.T) {
@@ -310,6 +320,20 @@ func TestLoggingInterceptor_Correlation(t *testing.T) {
 			assert.Equal(t, 1, countRecordAttr(records[0], "request_id"))
 			assert.Equal(t, 1, countRecordAttr(records[0], "trace_id"))
 			assert.Equal(t, spanCtx.TraceID().String(), recordAttrString(records[0], "trace_id"))
+
+			// stdout keeps embedded JSON objects; OTLP exports them as JSON strings.
+			assert.True(t, bytes.HasPrefix(output.RawRequest, []byte("{")), "raw_request: %s", output.RawRequest)
+			assert.True(t, bytes.HasPrefix(output.RawResponse, []byte("{")), "raw_response: %s", output.RawResponse)
+
+			rawReq, ok := recordAttr(records[0], rawRequestKey)
+			require.True(t, ok)
+			assert.Equal(t, attribute.STRING, rawReq.Type())
+			assert.True(t, strings.HasPrefix(rawReq.AsString(), "{"), "raw_request: %s", rawReq.AsString())
+
+			rawResp, ok := recordAttr(records[0], rawResponseKey)
+			require.True(t, ok)
+			assert.Equal(t, attribute.STRING, rawResp.Type())
+			assert.True(t, strings.HasPrefix(rawResp.AsString(), "{"), "raw_response: %s", rawResp.AsString())
 
 			if tc.name == "internal error" {
 				// ErrorWithContext appends the tags itself; the interceptor must not repeat them.
