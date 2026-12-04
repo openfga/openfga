@@ -45,9 +45,8 @@ exporters:
     endpoint: http://loki:3100/otlp
     tls:
       insecure: true
-  # Data sources: logs
   debug:
-    verbosity: detailed
+    verbosity: basic
 
 processors:
   # Data sources: traces, metrics, logs
