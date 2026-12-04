@@ -467,7 +467,12 @@ func run(_ *cobra.Command, _ []string) {
 	}()
 
 	if otlpLogsEnabled {
-		l.Info(fmt.Sprintf("📋 OTLP log export enabled: exporter '%s'", os.Getenv("OTEL_LOGS_EXPORTER")))
+		logCfg := telemetry.ResolveOTLPLogsConfig()
+		if logCfg.Exporter == "otlp" {
+			l.Info(fmt.Sprintf("📋 OTLP log export enabled: exporter '%s', protocol '%s', endpoint '%s'", logCfg.Exporter, logCfg.Protocol, logCfg.Endpoint))
+		} else {
+			l.Info(fmt.Sprintf("📋 OTLP log export enabled: exporter '%s'", logCfg.Exporter))
+		}
 	}
 
 	serverCtx := &ServerContext{Logger: l}

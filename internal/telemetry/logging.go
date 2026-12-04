@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -39,6 +40,49 @@ type customLogger struct {
 func OTLPLogsEnabled() bool {
 	exporter := os.Getenv("OTEL_LOGS_EXPORTER")
 	return exporter != "" && exporter != "none"
+}
+
+// OTLPLogsConfig describes the effective OTLP log exporter settings resolved
+// from standard OpenTelemetry environment variables.
+type OTLPLogsConfig struct {
+	Exporter string
+	Protocol string
+	Endpoint string
+}
+
+// ResolveOTLPLogsConfig resolves the effective OTLP logs exporter settings from
+// standard OpenTelemetry environment variables for startup reporting. Protocol
+// and endpoint are populated only when OTEL_LOGS_EXPORTER is "otlp".
+func ResolveOTLPLogsConfig() OTLPLogsConfig {
+	cfg := OTLPLogsConfig{
+		Exporter: os.Getenv("OTEL_LOGS_EXPORTER"),
+	}
+	if cfg.Exporter != "otlp" {
+		return cfg
+	}
+
+	cfg.Protocol = cmp.Or(
+		os.Getenv("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL"),
+		os.Getenv("OTEL_EXPORTER_OTLP_PROTOCOL"),
+		"http/protobuf",
+	)
+
+	cfg.Endpoint = cmp.Or(
+		os.Getenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"),
+		os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"),
+	)
+	if cfg.Endpoint == "" {
+		// Defaults mirror otlploghttp (localhost:4318 + /v1/logs) and otlploggrpc (localhost:4317);
+		// scheme is omitted because TLS depends on OTEL_EXPORTER_OTLP_*_INSECURE.
+		switch cfg.Protocol {
+		case "http/protobuf":
+			cfg.Endpoint = "localhost:4318/v1/logs"
+		case "grpc":
+			cfg.Endpoint = "localhost:4317"
+		}
+	}
+
+	return cfg
 }
 
 // MustNewLoggerProvider builds an OTLP log provider from opts, panicking if the
