@@ -2,15 +2,11 @@ package postgres
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgconn/ctxwatch"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/oklog/ulid/v2"
 	"github.com/stretchr/testify/require"
@@ -21,78 +17,36 @@ import (
 	tupleUtils "github.com/openfga/openfga/pkg/tuple"
 )
 
-// Cancel at the next socket read, after the query has started. Wait for the
-// driver's cancellation handler so the test does not depend on goroutine ordering.
+// cancelReadConn triggers one test action at an actual socket read.
 type cancelReadConn struct {
 	net.Conn
-	cancel   <-chan context.CancelFunc
-	canceled <-chan struct{}
+	onRead <-chan func()
 }
 
-// Read triggers cancellation at socket I/O and bounds the wait for its handler.
+// Read runs the queued action after the query has reached socket I/O.
 func (c *cancelReadConn) Read(b []byte) (int, error) {
 	select {
-	case cancel := <-c.cancel:
-		cancel()
-		timer := time.NewTimer(5 * time.Second)
-		defer timer.Stop()
-		select {
-		case <-c.canceled:
-		case <-timer.C:
-			return 0, fmt.Errorf("waiting for pgx cancellation handler: %w", context.DeadlineExceeded)
-		}
+	case action := <-c.onRead:
+		action()
 	default:
 	}
 	return c.Conn.Read(b)
 }
 
-// TestCancelReadConnNotificationTimeout verifies a missing handler fails without hanging.
-func TestCancelReadConnNotificationTimeout(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		client, server := net.Pipe()
-		defer client.Close()
-		defer server.Close()
-		cancelRead := make(chan context.CancelFunc, 1)
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		cancelRead <- cancel
-		conn := &cancelReadConn{Conn: client, cancel: cancelRead, canceled: make(chan struct{})}
-
-		// A missing watcher notification must fail without reaching the socket read.
-		n, err := conn.Read(make([]byte, 1))
-		require.Zero(t, n)
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-		require.ErrorContains(t, err, "waiting for pgx cancellation handler")
-		require.ErrorIs(t, ctx.Err(), context.Canceled)
-	})
-}
-
-type notifyCancellation struct {
-	ctxwatch.Handler
-	canceled chan struct{}
-}
-
-// HandleCancel signals only after the wrapped handler has applied its deadline.
-func (h *notifyCancellation) HandleCancel(ctx context.Context) {
-	h.Handler.HandleCancel(ctx)
-	close(h.canceled)
-}
-
-// TestReadUserTupleCancellation verifies cancellation errors and subsequent pool reuse
-// during query preparation, execution, and deadline expiry.
+// TestReadUserTupleCancellation verifies that cancelled in-flight reads finish,
+// preserve the caller's error, and reuse their connection unless a deadline expires.
 func TestReadUserTupleCancellation(t *testing.T) {
 	for _, tc := range []struct {
-		name, object string
-		blocked      bool
-		cold         bool
-		expire       bool
+		name, object                    string
+		cold, blocked, expire, deadline bool
 	}{
 		{name: "existing", object: "document:1"},
 		{name: "missing", object: "document:missing"},
 		{name: "existing_during_prepare", object: "document:1", cold: true},
 		{name: "missing_during_prepare", object: "document:missing", cold: true},
+		{name: "cancelled_with_deadline", object: "document:1", deadline: true},
+		{name: "blocked_beyond_former_grace", object: "document:1", blocked: true},
 		{name: "deadline_expired", object: "document:1", blocked: true, expire: true},
-		{name: "blocked_beyond_grace", object: "document:1", blocked: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			uri := storagefixtures.RunDatastoreTestContainer(t, "postgres").GetConnectionURI(true)
@@ -101,19 +55,14 @@ func TestReadUserTupleCancellation(t *testing.T) {
 			require.NoError(t, err)
 			poolCfg.MaxConns = 1
 			poolCfg.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
-			cancelRead := make(chan context.CancelFunc, 1)
-			canceled := make(chan struct{})
+			onRead := make(chan func(), 1)
 			dial := poolCfg.ConnConfig.DialFunc
 			poolCfg.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
 				conn, err := dial(ctx, network, address)
 				if err != nil {
 					return nil, err
 				}
-				return &cancelReadConn{Conn: conn, cancel: cancelRead, canceled: canceled}, nil
-			}
-			watcher := poolCfg.ConnConfig.BuildContextWatcherHandler
-			poolCfg.ConnConfig.BuildContextWatcherHandler = func(conn *pgconn.PgConn) ctxwatch.Handler {
-				return &notifyCancellation{Handler: watcher(conn), canceled: canceled}
+				return &cancelReadConn{Conn: conn, onRead: onRead}, nil
 			}
 			pool, err := pgxpool.NewWithConfig(t.Context(), poolCfg)
 			require.NoError(t, err)
@@ -125,7 +74,6 @@ func TestReadUserTupleCancellation(t *testing.T) {
 			require.NoError(t, ds.Write(t.Context(), store, nil, storage.Writes{tk}))
 			filter := storage.ReadUserTupleFilter{Object: tk.GetObject(), Relation: tk.GetRelation(), User: tk.GetUser()}
 			if !tc.cold {
-				// A cold query instead cancels on Prepare's first socket read.
 				_, err = ds.ReadUserTuple(t.Context(), store, filter, storage.ReadUserTupleOptions{})
 				require.NoError(t, err)
 			}
@@ -138,33 +86,54 @@ func TestReadUserTupleCancellation(t *testing.T) {
 				tx, err = locker.Begin(t.Context())
 				require.NoError(t, err)
 				defer tx.Rollback(t.Context())
-				// Keep the query blocked until cancellation interrupts the socket.
 				_, err = tx.Exec(t.Context(), "LOCK TABLE tuple IN ACCESS EXCLUSIVE MODE")
 				require.NoError(t, err)
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			wantErr := context.Canceled
-			if tc.expire {
-				deadlineCtx, cancelDeadline := context.WithTimeout(ctx, 100*time.Millisecond)
+			if tc.expire || tc.deadline {
+				budget := 5 * time.Second
+				if tc.expire {
+					budget = 100 * time.Millisecond
+				}
+				deadlineCtx, cancelDeadline := context.WithTimeout(ctx, budget)
 				defer cancelDeadline()
 				ctx = deadlineCtx
-				wantErr = context.DeadlineExceeded
-				// Let the real deadline, rather than explicit cancellation, fire
-				// while the socket read is blocked by the exclusive table lock.
-				cancelRead <- func() { <-ctx.Done() }
-			} else {
-				cancelRead <- cancel
+			}
+			hookDone := make(chan error, 1)
+			onRead <- func() {
+				if tc.expire {
+					<-ctx.Done()
+				} else {
+					cancel()
+				}
+				var unlockErr error
+				if tc.blocked && !tc.expire {
+					// Keep the server query locked beyond the former 25 ms socket grace.
+					// This delay models slow I/O; hookDone synchronises the assertions.
+					time.Sleep(50 * time.Millisecond)
+					unlockErr = tx.Rollback(t.Context())
+				}
+				hookDone <- unlockErr
 			}
 			filter.Object = tc.object
-			started := time.Now()
 			_, err = ds.ReadUserTuple(ctx, store, filter, storage.ReadUserTupleOptions{})
+			wantErr := context.Canceled
+			if tc.expire {
+				wantErr = context.DeadlineExceeded
+			}
 			require.ErrorIs(t, err, wantErr)
-			if tc.blocked {
-				require.GreaterOrEqual(t, time.Since(started), tupleReadCancellationGrace)
+			select {
+			case hookErr := <-hookDone:
+				require.NoError(t, hookErr)
+			case <-time.After(time.Second):
+				t.Fatal("query did not reach the socket-read hook")
+			}
+			if tc.expire {
 				require.NoError(t, tx.Rollback(t.Context()))
 				connections++
 			}
+			require.Eventually(t, func() bool { return pool.Stat().AcquiredConns() == 0 }, time.Second, time.Millisecond, "the lookup must release its connection on cancellation")
 			filter.Object = tk.GetObject()
 			got, err := ds.ReadUserTuple(t.Context(), store, filter, storage.ReadUserTupleOptions{})
 			require.NoError(t, err)
@@ -174,64 +143,78 @@ func TestReadUserTupleCancellation(t *testing.T) {
 	}
 }
 
-type deadlineConn struct {
-	net.Conn
-	deadline time.Time
-}
+// acquireTrace exposes the pool acquisition boundary without timing sleeps.
+type acquireTrace struct{ started chan struct{} }
 
-// SetDeadline records socket deadlines without performing network I/O.
-func (c *deadlineConn) SetDeadline(deadline time.Time) error {
-	c.deadline = deadline
-	return nil
+func (a *acquireTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
 }
+func (a *acquireTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// TestTupleReadCancellationDeadline verifies grace eligibility, deadline caps, and cleanup.
-func TestTupleReadCancellationDeadline(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		marked bool
-		budget time.Duration
-	}{
-		{name: "direct_read", marked: true},
-		{name: "other_operation"},
-		{name: "earlier_deadline", marked: true, budget: 10 * time.Millisecond},
-		{name: "expired_deadline", marked: true, budget: -time.Second},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			// Virtual time cannot advance while the handler is running.
-			synctest.Test(t, func(t *testing.T) {
-				ctx := t.Context()
-				var cancel context.CancelFunc
-				var deadline time.Time
-				if tc.budget != 0 {
-					deadline = time.Now().Add(tc.budget)
-					ctx, cancel = context.WithDeadline(ctx, deadline)
-				} else {
-					ctx, cancel = context.WithCancel(ctx)
-				}
-				defer cancel()
+// TraceAcquireStart signals that a lookup has entered pool acquisition.
+func (a *acquireTrace) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	select {
+	case a.started <- struct{}{}:
+	default:
+	}
+	return ctx
+}
+func (a *acquireTrace) TraceAcquireEnd(context.Context, *pgxpool.Pool, pgxpool.TraceAcquireEndData) {}
+
+// TestReadUserTupleAcquireCancellation keeps the pool saturated until the caller
+// has returned, proving cancellation and deadlines still bound connection acquisition.
+func TestReadUserTupleAcquireCancellation(t *testing.T) {
+	for _, expire := range []bool{false, true} {
+		name := "cancelled"
+		if expire {
+			name = "deadline_expired"
+		}
+		t.Run(name, func(t *testing.T) {
+			uri := storagefixtures.RunDatastoreTestContainer(t, "postgres").GetConnectionURI(true)
+			cfg := sqlcommon.NewConfig()
+			poolCfg, err := parseConfig(uri, false, cfg)
+			require.NoError(t, err)
+			poolCfg.MaxConns = 1
+			started := make(chan struct{}, 1)
+			poolCfg.ConnConfig.Tracer = &acquireTrace{started: started}
+			pool, err := pgxpool.NewWithConfig(t.Context(), poolCfg)
+			require.NoError(t, err)
+			ds, err := NewWithDB(pool, nil, cfg)
+			require.NoError(t, err)
+			defer ds.Close()
+			held, err := pool.Acquire(t.Context())
+			require.NoError(t, err)
+			defer held.Release()
+			<-started // Discard the notification for the deliberately held connection.
+			budget := 5 * time.Second
+			if expire {
+				budget = 100 * time.Millisecond
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), budget)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				_, err := ds.ReadUserTuple(ctx, ulid.Make().String(), storage.ReadUserTupleFilter{Object: "document:1", Relation: "viewer", User: "user:anne"}, storage.ReadUserTupleOptions{})
+				done <- err
+			}()
+			select {
+			case <-started:
+			case <-time.After(time.Second):
+				t.Fatal("lookup did not attempt pool acquisition")
+			}
+			wantErr := context.Canceled
+			if expire {
+				wantErr = context.DeadlineExceeded
+			} else {
 				cancel()
-				if tc.marked {
-					ctx = context.WithValue(ctx, tupleReadCtxKey{}, struct{}{})
-				}
-				conn := &deadlineConn{}
-				handler := &tupleReadCancellationHandler{DeadlineContextWatcherHandler: &pgconn.DeadlineContextWatcherHandler{Conn: conn}}
-				before := time.Now()
-				handler.HandleCancel(ctx)
-				after := time.Now()
-				switch {
-				case tc.budget > 0:
-					require.Equal(t, deadline, conn.deadline)
-				case tc.marked && tc.budget == 0:
-					require.False(t, conn.deadline.Before(before.Add(tupleReadCancellationGrace)))
-					require.False(t, conn.deadline.After(after.Add(tupleReadCancellationGrace)))
-				default:
-					require.False(t, conn.deadline.Before(before))
-					require.False(t, conn.deadline.After(after))
-				}
-				handler.HandleUnwatchAfterCancel()
-				require.True(t, conn.deadline.IsZero())
-			})
+			}
+			select {
+			case err := <-done:
+				require.ErrorIs(t, err, wantErr)
+			case <-time.After(time.Second):
+				t.Fatal("cancelled lookup remained blocked waiting for the pool")
+			}
+			require.EqualValues(t, 1, pool.Stat().AcquiredConns(), "only the deliberately held connection may remain acquired")
 		})
 	}
 }

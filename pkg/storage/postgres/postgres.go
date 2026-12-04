@@ -20,7 +20,6 @@ import (
 	"github.com/jackc/pgpassfile"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgconn/ctxwatch"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/prometheus/client_golang/prometheus"
@@ -61,7 +60,7 @@ type Datastore struct {
 // Ensures that Datastore implements the OpenFGADatastore interface.
 var _ storage.OpenFGADatastore = (*Datastore)(nil)
 
-// parseConfig applies datastore pool settings and the direct-read cancellation policy.
+// parseConfig applies datastore pool settings and connection authentication.
 func parseConfig(uri string, override bool, cfg *sqlcommon.Config) (*pgxpool.Config, error) {
 	c, err := pgxpool.ParseConfig(uri)
 	if err != nil {
@@ -114,34 +113,8 @@ func parseConfig(uri string, override bool, cfg *sqlcommon.Config) (*pgxpool.Con
 		c.PingTimeout = cfg.PingTimeout
 	}
 
-	c.ConnConfig.BuildContextWatcherHandler = func(conn *pgconn.PgConn) ctxwatch.Handler {
-		return &tupleReadCancellationHandler{&pgconn.DeadlineContextWatcherHandler{Conn: conn.Conn()}}
-	}
 	c.BeforeConnect = createBeforeConnect(cfg.Logger, &FSPassfileProvider{cfg.Logger, os.UserHomeDir, FileOpener})
 	return c, nil
-}
-
-const tupleReadCancellationGrace = 25 * time.Millisecond
-
-type tupleReadCtxKey struct{}
-
-// Let cancelled direct reads finish briefly without discarding a healthy connection.
-// The caller's original deadline still bounds the grace period.
-type tupleReadCancellationHandler struct {
-	*pgconn.DeadlineContextWatcherHandler
-}
-
-// HandleCancel interrupts operations immediately, except for the bounded grace
-// allowed for explicitly cancelled direct tuple reads.
-func (h *tupleReadCancellationHandler) HandleCancel(ctx context.Context) {
-	deadline := time.Now()
-	if ctx.Value(tupleReadCtxKey{}) != nil && errors.Is(ctx.Err(), context.Canceled) {
-		deadline = deadline.Add(tupleReadCancellationGrace)
-		if budget, ok := ctx.Deadline(); ok && budget.Before(deadline) {
-			deadline = budget
-		}
-	}
-	_ = h.Conn.SetDeadline(deadline)
 }
 
 var ErrNoPassfile = errors.New("passfile does not exist")
@@ -719,8 +692,22 @@ func (s *Datastore) ReadUserTuple(ctx context.Context, store string, filter stor
 		return nil, HandleSQLError(err)
 	}
 	db := s.getPgxPool(options.Consistency.Preference)
-	ctx = context.WithValue(ctx, tupleReadCtxKey{}, struct{}{})
-	row := db.QueryRow(ctx, stmt, args...)
+	conn, err := db.Acquire(ctx)
+	if err != nil {
+		return nil, HandleSQLError(err)
+	}
+	defer conn.Release()
+
+	// Keep pool acquisition cancellable, but let an in-flight point lookup finish
+	// after explicit cancellation without discarding its connection. The original
+	// deadline still bounds the query when the caller supplies one.
+	queryCtx := context.WithoutCancel(ctx)
+	if deadline, ok := ctx.Deadline(); ok {
+		var cancel context.CancelFunc
+		queryCtx, cancel = context.WithDeadline(queryCtx, deadline)
+		defer cancel()
+	}
+	row := conn.QueryRow(queryCtx, stmt, args...)
 
 	err = row.Scan(
 		&record.ObjectType,
