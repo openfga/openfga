@@ -10,6 +10,7 @@ import (
 	openfgav1 "github.com/openfga/api/proto/openfga/v1"
 
 	"github.com/openfga/openfga/cmd/run"
+	"github.com/openfga/openfga/internal/planner"
 	"github.com/openfga/openfga/pkg/logger"
 	serverconfig "github.com/openfga/openfga/pkg/server/config"
 	"github.com/openfga/openfga/pkg/testfixtures/storage"
@@ -91,6 +92,11 @@ func StartServerWithContext(t testing.TB, cfg *serverconfig.Config, serverCtx *r
 
 // BuildClientInterface sets up test client interface to be used for matrix test.
 func BuildClientInterface(t *testing.T, engine string, experimentals []string) ClientInterface {
+	return BuildClientInterfaceWithPlanner(t, engine, experimentals, nil)
+}
+
+// BuildClientInterfaceWithPlanner allows us to force a Check Planner's selection in test, rather than rely on sampling.
+func BuildClientInterfaceWithPlanner(t *testing.T, engine string, experimentals []string, p planner.Manager) ClientInterface {
 	cfg := testutils.MustDefaultConfigForParallelTests()
 	if len(experimentals) > 0 {
 		cfg.Experimentals = append(cfg.Experimentals, experimentals...)
@@ -105,7 +111,11 @@ func BuildClientInterface(t *testing.T, engine string, experimentals []string) C
 	cfg.ListObjectsIteratorCache.Enabled = true
 	cfg.ContextPropagationToDatastore = true
 
-	StartServer(t, cfg)
+	serverCtx := &run.ServerContext{
+		Logger:  logger.MustNewLogger(cfg.Log.Format, cfg.Log.Level, cfg.Log.TimestampFormat),
+		Planner: p,
+	}
+	StartServerWithContext(t, cfg, serverCtx)
 
 	conn := testutils.CreateGrpcConnection(t, cfg.GRPC.Addr)
 	return openfgav1.NewOpenFGAServiceClient(conn)
