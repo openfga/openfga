@@ -359,3 +359,67 @@ func TestFindTupleKey(t *testing.T) {
 		})
 	}
 }
+
+func TestReadChangesSortsByULID(t *testing.T) {
+	tests := []struct {
+		name       string
+		sortDesc   bool
+		firstPage  []string
+		secondPage []string
+	}{
+		{
+			name:       "ascending",
+			firstPage:  []string{"user:1", "user:2"},
+			secondPage: []string{"user:3"},
+		},
+		{
+			name:       "descending",
+			sortDesc:   true,
+			firstPage:  []string{"user:3", "user:2"},
+			secondPage: []string{"user:1"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ds := New().(*MemoryBackend)
+			ulids := []string{
+				"01ARZ3NDEKTSV4RRFFQ69G5FAV",
+				"01ARZ3NDEKTSV4RRFFQ69G5FAW",
+				"01ARZ3NDEKTSV4RRFFQ69G5FAX",
+			}
+
+			// Append the changes out of ULID order to simulate entropy resets.
+			for _, i := range []int{2, 0, 1} {
+				ds.changes["store"] = append(ds.changes["store"], &tupleChangeRec{
+					Change: &openfgav1.TupleChange{
+						TupleKey:  tuple.NewTupleKey("document:1", "viewer", "user:"+strconv.Itoa(i+1)),
+						Timestamp: timestamppb.Now(),
+					},
+					Ulid: ulid.MustParse(ulids[i]),
+				})
+			}
+
+			opts := storage.ReadChangesOptions{
+				Pagination: storage.NewPaginationOptions(2, ""),
+				SortDesc:   test.sortDesc,
+			}
+			first, token, err := ds.ReadChanges(context.Background(), "store", storage.ReadChangesFilter{}, opts)
+			require.NoError(t, err)
+			require.Equal(t, test.firstPage, changeUsers(first))
+
+			opts.Pagination = storage.NewPaginationOptions(2, token)
+			second, _, err := ds.ReadChanges(context.Background(), "store", storage.ReadChangesFilter{}, opts)
+			require.NoError(t, err)
+			require.Equal(t, test.secondPage, changeUsers(second))
+		})
+	}
+}
+
+func changeUsers(changes []*openfgav1.TupleChange) []string {
+	users := make([]string, 0, len(changes))
+	for _, change := range changes {
+		users = append(users, change.GetTupleKey().GetUser())
+	}
+	return users
+}
