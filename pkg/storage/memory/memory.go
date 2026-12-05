@@ -267,6 +267,10 @@ func (s *MemoryBackend) ReadChanges(ctx context.Context, store string, filter st
 		return nil, "", storage.ErrNotFound
 	}
 
+	slices.SortFunc(allChanges, func(a, b *tupleChangeRec) int {
+		return a.Ulid.Compare(b.Ulid)
+	})
+
 	pageSize := storage.DefaultPageSize
 	if options.Pagination.PageSize > 0 {
 		pageSize = options.Pagination.PageSize
