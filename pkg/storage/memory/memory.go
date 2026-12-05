@@ -530,12 +530,14 @@ func (s *MemoryBackend) ReadUsersetTuples(
 			Object:   filter.Object,
 			Relation: filter.Relation,
 		}) && tupleUtils.GetUserTypeFromUser(t.User) == tupleUtils.UserSet {
-			if len(filter.AllowedUserTypeRestrictions) == 0 { // 1.0 model.
+			// An empty restriction list matches every userset tuple, consistent with
+			// the SQL-backed stores.
+			if len(filter.AllowedUserTypeRestrictions) == 0 {
 				matches = append(matches, t)
 				continue
 			}
 
-			// 1.1 model: see if the tuple found is of an allowed type.
+			// See if the tuple found is of an allowed type.
 			userType := tupleUtils.GetType(t.User)
 			_, userRelation := tupleUtils.SplitObjectRelation(t.User)
 			for _, allowedType := range filter.AllowedUserTypeRestrictions {

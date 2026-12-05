@@ -96,7 +96,6 @@ func (c *LocalChecker) prepareChildRequest(parentReq *ResolveCheckRequest, tk *o
 func (c *LocalChecker) produceUsersetDispatches(ctx context.Context, req *ResolveCheckRequest, dispatches chan dispatchMsg, iter storage.TupleKeyIterator, selectedStrategy string) {
 	defer close(dispatches)
 	reqTupleKey := req.GetTupleKey()
-	typesys, _ := typesystem.TypesystemFromContext(ctx)
 	for {
 		t, err := iter.Next(ctx)
 		if err != nil {
@@ -112,7 +111,7 @@ func (c *LocalChecker) produceUsersetDispatches(ctx context.Context, req *Resolv
 
 		// if the user value is a typed wildcard and the type of the wildcard
 		// matches the target user objectType, then we're done searching
-		if tuple.IsTypedWildcard(usersetObject) && typesystem.IsSchemaVersionSupported(typesys.GetSchemaVersion()) {
+		if tuple.IsTypedWildcard(usersetObject) {
 			wildcardType := tuple.GetType(usersetObject)
 
 			if tuple.GetType(reqTupleKey.GetUser()) == wildcardType {
