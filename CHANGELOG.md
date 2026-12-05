@@ -10,6 +10,9 @@ Try to keep listed changes to a concise bulleted list of simple explanations of 
 ### Added
 - Added additional coverage to the check matrix tests, specifically `and` relations combined with `but not` where the leaf is a TTU, userset, or wildcard. [#3446](https://github.com/openfga/openfga/pull/3446)
 
+### Fixed
+- Fixed `migrate.RunMigrations` failing with `context deadline exceeded` when `MigrationConfig.PingTimeout` is not set, or retrying without a limit when `Timeout` is not set either. An unset `PingTimeout` now uses the default datastore ping timeout, and an unset `Timeout` the default ping retry time, as the `migrate` command does. [#3425](https://github.com/openfga/openfga/issues/3425)
+
 ## [1.23.0] - 2026-11-20
 ### Added
 - Added a typed query AST and a `Querier` interface so backends can run queries as structured statements instead of hand-built SQL. This lays the groundwork for future SQL optimizations. [#3316](https://github.com/openfga/openfga/pull/3316)
