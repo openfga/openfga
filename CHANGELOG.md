@@ -9,6 +9,7 @@ Try to keep listed changes to a concise bulleted list of simple explanations of 
 ## [Unreleased]
 ### Added
 - Added additional coverage to the check matrix tests, specifically `and` relations combined with `but not` where the leaf is a TTU, userset, or wildcard. [#3446](https://github.com/openfga/openfga/pull/3446)
+- Added opt-in OTLP log export with trace correlation. Set `OTEL_LOGS_EXPORTER=otlp` and configure the destination with the standard `OTEL_EXPORTER_OTLP_LOGS_*` (or `OTEL_EXPORTER_OTLP_*`) variables (defaults to `http/protobuf`). Unlike the OpenTelemetry spec default, an unset `OTEL_LOGS_EXPORTER` keeps export disabled. [#3323](https://github.com/openfga/openfga/pull/3323)
 
 ## [1.23.0] - 2026-11-20
 ### Added

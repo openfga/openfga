@@ -1509,6 +1509,25 @@ func TestDefaultConfig(t *testing.T) {
 	require.Equal(t, val.String(), cfg.ShutdownTimeout.String())
 }
 
+func TestOTLPLogsEnabled(t *testing.T) {
+	tests := []struct {
+		name  string
+		level string
+		want  bool
+	}{
+		{name: "otlp_enables_export", level: "info", want: true},
+		{name: "none_level_disables_export", level: "none", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("OTEL_LOGS_EXPORTER", "otlp")
+			cfg := serverconfig.DefaultConfig()
+			cfg.Log.Level = tt.level
+			require.Equal(t, tt.want, logOTLPEnabled(cfg))
+		})
+	}
+}
+
 func TestRunCommandNoConfigDefaultValues(t *testing.T) {
 	util.PrepareTempConfigDir(t)
 	runCmd := NewRunCommand()
