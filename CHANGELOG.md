@@ -10,6 +10,10 @@ Try to keep listed changes to a concise bulleted list of simple explanations of 
 ### Added
 - Added additional coverage to the check matrix tests, specifically `and` relations combined with `but not` where the leaf is a TTU, userset, or wildcard. [#3446](https://github.com/openfga/openfga/pull/3446)
 
+### Changed
+- `Querier` statements now ignore request cancellation, so a cancelled request doesn't abort an in-flight query and churn database connections. The request's deadline still applies. This applies unless `--context-propagation-to-datastore` is enabled. [#3401](https://github.com/openfga/openfga/pull/3401)
+  - This change only affects the new `Querier` path, which is currently unused.
+
 ## [1.23.0] - 2026-11-20
 ### Added
 - Added a typed query AST and a `Querier` interface so backends can run queries as structured statements instead of hand-built SQL. This lays the groundwork for future SQL optimizations. [#3316](https://github.com/openfga/openfga/pull/3316)

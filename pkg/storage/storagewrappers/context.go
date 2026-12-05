@@ -6,6 +6,8 @@ import (
 	openfgav1 "github.com/openfga/api/proto/openfga/v1"
 
 	"github.com/openfga/openfga/pkg/storage"
+	"github.com/openfga/openfga/pkg/storage/adapter"
+	"github.com/openfga/openfga/pkg/storage/adapter/query"
 )
 
 // ContextTracerWrapper is a wrapper for a datastore that introduces a new context to the underlying datastore methods.
@@ -33,6 +35,75 @@ func queryContext(ctx context.Context) context.Context {
 // Close ensures proper cleanup and closure of resources associated with the OpenFGADatastore.
 func (c *ContextTracerWrapper) Close() {
 	c.OpenFGADatastore.Close()
+}
+
+// Querier see [storage.RelationshipTupleReader].Querier. Statements ignore the request's cancellation.
+func (c *ContextTracerWrapper) Querier(consistency openfgav1.ConsistencyPreference) adapter.Querier {
+	inner := c.OpenFGADatastore.Querier(consistency)
+	if inner == nil {
+		return nil
+	}
+	return &contextQuerier{Querier: inner}
+}
+
+type contextQuerier struct {
+	adapter.Querier
+}
+
+// Execute holds the derived context's cancel until the rows are exhausted or closed.
+func (q *contextQuerier) Execute(ctx context.Context, stmt *query.Statement) (adapter.Rows, error) {
+	queryCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	deadline, ok := ctx.Deadline()
+	if ok {
+		queryCtx, cancel = context.WithDeadline(queryCtx, deadline)
+	}
+
+	rows, err := q.Querier.Execute(queryCtx, stmt)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	return &contextRows{Rows: rows, cancel: cancel}, nil
+}
+
+type contextRows struct {
+	adapter.Rows
+	cancel context.CancelFunc
+	done   bool
+	err    error
+}
+
+func (r *contextRows) Next() bool {
+	ok := r.Rows.Next()
+	if !ok {
+		r.finish()
+	}
+	return ok
+}
+
+func (r *contextRows) Close() error {
+	err := r.Rows.Close()
+	r.finish()
+	return err
+}
+
+// Err returns the error saved when the rows finished, so it can't report the cleanup cancellation.
+func (r *contextRows) Err() error {
+	if r.done {
+		return r.err
+	}
+	return r.Rows.Err()
+}
+
+// finish saves the delegate's terminal error before cancelling. For SQL rows, Rows.Err can
+// report the cancellation of the query context if the rows were not read to the end.
+func (r *contextRows) finish() {
+	if r.done {
+		return
+	}
+	r.done = true
+	r.err = r.Rows.Err()
+	r.cancel()
 }
 
 // Read see [storage.RelationshipTupleReader.ReadUserTuple].
