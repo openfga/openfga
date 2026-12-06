@@ -1584,6 +1584,9 @@ func TestNewSharedIteratorDatastore_iter(t *testing.T) {
 		mockDatastore.EXPECT().
 			Read(gomock.Any(), storeID, filter, storage.ReadOptions{}).
 			Return(mockIterator, nil)
+		mockDatastore.EXPECT().
+			Read(gomock.Any(), storeID, filter, storage.ReadOptions{}).
+			Return(storage.NewStaticTupleIterator(nil), nil)
 		iter1, err := ds.Read(ctx, storeID, filter, storage.ReadOptions{})
 		require.NoError(t, err)
 		defer iter1.Stop()
@@ -1597,7 +1600,7 @@ func TestNewSharedIteratorDatastore_iter(t *testing.T) {
 		require.NoError(t, err)
 		defer iter2.Stop()
 		_, err = iter2.Head(ctx)
-		require.ErrorIs(t, err, mockedError)
+		require.ErrorIs(t, err, storage.ErrIteratorDone)
 		time.Sleep(10 * time.Millisecond) // ensure the internal map is cleaned up
 	})
 
@@ -1623,6 +1626,11 @@ func TestNewSharedIteratorDatastore_iter(t *testing.T) {
 		mockDatastore.EXPECT().
 			Read(gomock.Any(), storeID, filter, storage.ReadOptions{}).
 			Return(mockIterator, nil)
+		mockDatastore.EXPECT().
+			Read(gomock.Any(), storeID, filter, storage.ReadOptions{}).
+			DoAndReturn(func(context.Context, string, storage.ReadFilter, storage.ReadOptions) (storage.TupleIterator, error) {
+				return storage.NewStaticTupleIterator([]*openfgav1.Tuple{tupleOne}), nil
+			}).MinTimes(1)
 		iter1, err := ds.Read(ctx, storeID, filter, storage.ReadOptions{})
 		require.NoError(t, err)
 		// iter1 will be stopped later (but before iter3 is created)
@@ -1635,7 +1643,7 @@ func TestNewSharedIteratorDatastore_iter(t *testing.T) {
 		_, err = iter1.Next(ctx)
 		require.ErrorIs(t, err, mockedError)
 
-		// client 2
+		// client 2 does not join the failed read
 		iter2, err := ds.Read(ctx, storeID, filter, storage.ReadOptions{})
 		require.NoError(t, err)
 		defer iter2.Stop()
@@ -1646,10 +1654,8 @@ func TestNewSharedIteratorDatastore_iter(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, tupleOne, item1NextB)
 		_, err = iter2.Next(ctx)
-		require.ErrorIs(t, err, mockedError)
+		require.ErrorIs(t, err, storage.ErrIteratorDone)
 
-		// client 1 is stopped. However, since client 2 is not stopped,
-		// the iterator is still shared.
 		iter1.Stop()
 
 		// client 3
@@ -1660,7 +1666,7 @@ func TestNewSharedIteratorDatastore_iter(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, tupleOne, item1NextC)
 		_, err = iter3.Next(ctx)
-		require.ErrorIs(t, err, mockedError)
+		require.ErrorIs(t, err, storage.ErrIteratorDone)
 		time.Sleep(10 * time.Millisecond) // ensure the internal map is cleaned up
 	})
 
@@ -1756,7 +1762,10 @@ func TestNewSharedIteratorDatastore_iter(t *testing.T) {
 		_, err = iter2.Next(ctx)
 		require.ErrorIs(t, err, mockedError)
 
-		// client 3
+		// client 3 starts a fresh read instead of joining the failed one
+		mockDatastore.EXPECT().
+			Read(gomock.Any(), storeID, filter, storage.ReadOptions{}).
+			Return(storage.NewStaticTupleIterator([]*openfgav1.Tuple{tupleOne, tupleTwo, tupleThree}), nil)
 		iter3, err := ds.Read(ctx, storeID, filter, storage.ReadOptions{})
 		require.NoError(t, err)
 		defer iter3.Stop()
@@ -1770,10 +1779,60 @@ func TestNewSharedIteratorDatastore_iter(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, tupleThree, item3c)
 		_, err = iter3.Head(ctx)
-		require.ErrorIs(t, err, mockedError)
+		require.ErrorIs(t, err, storage.ErrIteratorDone)
 		_, err = iter3.Next(ctx)
-		require.ErrorIs(t, err, mockedError)
+		require.ErrorIs(t, err, storage.ErrIteratorDone)
 		time.Sleep(10 * time.Millisecond) // ensure the internal map is cleaned up
+	})
+	t.Run("error_not_shared_with_later_requests", func(t *testing.T) {
+		ctx := context.Background()
+		mockController := gomock.NewController(t)
+		defer mockController.Finish()
+		mockDatastore := mocks.NewMockOpenFGADatastore(mockController)
+		storeID := ulid.Make().String()
+		internalStorage := NewSharedIteratorDatastoreStorage()
+		ds := NewSharedIteratorDatastore(mockDatastore, internalStorage,
+			WithSharedIteratorDatastoreLogger(logger.NewNoopLogger()),
+			WithMaxAdmissionTime(50*time.Millisecond),
+			WithMaxIdleTime(1*time.Second))
+		mockIterator := mocks.NewMockIterator[*openfgav1.Tuple](mockController)
+		ts := timestamppb.New(time.Now())
+		tupleOne := &openfgav1.Tuple{Key: tuple.NewTupleKey("license:1", "owner", "user:1"), Timestamp: ts}
+		mockedError := errors.New("mocked error")
+		gomock.InOrder(
+			mockIterator.EXPECT().Next(gomock.Any()).Return(tupleOne, nil),
+			mockIterator.EXPECT().Next(gomock.Any()).Return(nil, mockedError),
+			mockIterator.EXPECT().Stop(),
+		)
+		gomock.InOrder(
+			mockDatastore.EXPECT().
+				Read(gomock.Any(), storeID, filter, storage.ReadOptions{}).
+				Return(mockIterator, nil),
+			mockDatastore.EXPECT().
+				Read(gomock.Any(), storeID, filter, storage.ReadOptions{}).
+				Return(storage.NewStaticTupleIterator([]*openfgav1.Tuple{tupleOne}), nil),
+		)
+		iter1, err := ds.Read(ctx, storeID, filter, storage.ReadOptions{})
+		require.NoError(t, err)
+		_, err = iter1.Next(ctx)
+		require.NoError(t, err)
+		_, err = iter1.Next(ctx)
+		require.ErrorIs(t, err, mockedError)
+
+		// a later request within the admission window reads again
+		iter2, err := ds.Read(ctx, storeID, filter, storage.ReadOptions{})
+		require.NoError(t, err)
+		item, err := iter2.Next(ctx)
+		require.NoError(t, err)
+		require.Equal(t, tupleOne, item)
+		_, err = iter2.Next(ctx)
+		require.ErrorIs(t, err, storage.ErrIteratorDone)
+		require.Empty(t, length(&internalStorage.read))
+		require.Zero(t, internalStorage.ctr.Load())
+
+		iter1.Stop()
+		iter2.Stop()
+		time.Sleep(100 * time.Millisecond) // ensure the internal map is cleaned up
 	})
 	t.Run("error_in_third_iter_fourth_item", func(t *testing.T) {
 		ctx := context.Background()

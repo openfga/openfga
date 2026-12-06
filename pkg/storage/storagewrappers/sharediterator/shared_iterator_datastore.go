@@ -2,6 +2,7 @@ package sharediterator
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -143,6 +144,11 @@ func (s *storageItem) unwrap() (*sharedIterator, bool, error) {
 		return nil, false, s.err
 	}
 	clone := s.iter.clone()
+	if clone == nil {
+		// The shared read was stopped or failed; remove it so later requests start a fresh read.
+		s.cleanup()
+		return nil, false, nil
+	}
 	s.idleTimer.Reset(s.idleDuration)
 
 	return clone, created, s.err
@@ -311,7 +317,9 @@ func (sf *IteratorDatastore) ReadStartingWithUser(
 	// If this is the first time the iterator is accessed, it will call the producer function to create a new iterator.
 	it, created, err := item.unwrap()
 	if err != nil {
-		sf.internalStorage.rswu.CompareAndDelete(cacheKey, newStorageItem)
+		if sf.internalStorage.rswu.CompareAndDelete(cacheKey, newStorageItem) {
+			sf.internalStorage.ctr.Add(-1)
+		}
 		return nil, err
 	}
 
@@ -392,7 +400,9 @@ func (sf *IteratorDatastore) ReadUsersetTuples(
 	// If this is the first time the iterator is accessed, it will call the producer function to create a new iterator.
 	it, created, err := item.unwrap()
 	if err != nil {
-		sf.internalStorage.rut.CompareAndDelete(cacheKey, newStorageItem)
+		if sf.internalStorage.rut.CompareAndDelete(cacheKey, newStorageItem) {
+			sf.internalStorage.ctr.Add(-1)
+		}
 		return nil, err
 	}
 
@@ -471,7 +481,9 @@ func (sf *IteratorDatastore) Read(
 	// If this is the first time the iterator is accessed, it will call the producer function to create a new iterator.
 	it, created, err := item.unwrap()
 	if err != nil {
-		sf.internalStorage.read.CompareAndDelete(cacheKey, newStorageItem)
+		if sf.internalStorage.read.CompareAndDelete(cacheKey, newStorageItem) {
+			sf.internalStorage.ctr.Add(-1)
+		}
 		return nil, err
 	}
 
@@ -617,6 +629,10 @@ func newSharedIterator(it storage.TupleIterator) *sharedIterator {
 func (s *sharedIterator) clone() *sharedIterator {
 	s.mu.RLock()
 	if s.stopped {
+		s.mu.RUnlock()
+		return nil
+	}
+	if err := s.state.Load().err; err != nil && !errors.Is(err, storage.ErrIteratorDone) {
 		s.mu.RUnlock()
 		return nil
 	}
