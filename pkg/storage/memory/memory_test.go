@@ -416,6 +416,28 @@ func TestReadChangesSortsByULID(t *testing.T) {
 	}
 }
 
+func TestWriteChangesAreMonotonic(t *testing.T) {
+	const numWrites = 16
+
+	ds := New().(*MemoryBackend)
+	writes := make(storage.Writes, 0, numWrites)
+	for i := range numWrites {
+		writes = append(writes, tuple.NewTupleKey(
+			"document:1",
+			"viewer",
+			"user:"+strconv.Itoa(i+1),
+		))
+	}
+
+	require.NoError(t, ds.Write(context.Background(), "store", nil, writes))
+
+	changes := ds.changes["store"]
+	require.Len(t, changes, numWrites)
+	for i := 1; i < len(changes); i++ {
+		require.Positive(t, changes[i].Ulid.Compare(changes[i-1].Ulid))
+	}
+}
+
 func changeUsers(changes []*openfgav1.TupleChange) []string {
 	users := make([]string, 0, len(changes))
 	for _, change := range changes {
