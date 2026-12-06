@@ -1,6 +1,8 @@
 package test
 
 import (
+	"context"
+	"sync/atomic"
 	"testing"
 
 	"github.com/oklog/ulid/v2"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/openfga/openfga/internal/graph"
 	"github.com/openfga/openfga/pkg/server/commands"
+	"github.com/openfga/openfga/pkg/storage"
 	"github.com/openfga/openfga/pkg/storage/memory"
 	"github.com/openfga/openfga/pkg/testutils"
 	"github.com/openfga/openfga/pkg/tuple"
@@ -26,8 +29,30 @@ func (r *listObjectsStreamRecorder) Send(resp *openfgav1.StreamedListObjectsResp
 	return nil
 }
 
+// listObjectsReadCounter counts the reverse and point reads used by this test model.
+type listObjectsReadCounter struct {
+	storage.OpenFGADatastore
+	reads atomic.Uint32
+}
+
+func (d *listObjectsReadCounter) ReadStartingWithUser(
+	ctx context.Context, store string, filter storage.ReadStartingWithUserFilter, opts storage.ReadStartingWithUserOptions,
+) (storage.TupleIterator, error) {
+	iter, err := d.OpenFGADatastore.ReadStartingWithUser(ctx, store, filter, opts)
+	d.reads.Add(1)
+	return iter, err
+}
+
+func (d *listObjectsReadCounter) ReadUserTuple(
+	ctx context.Context, store string, filter storage.ReadUserTupleFilter, opts storage.ReadUserTupleOptions,
+) (*openfgav1.Tuple, error) {
+	tuple, err := d.OpenFGADatastore.ReadUserTuple(ctx, store, filter, opts)
+	d.reads.Add(1)
+	return tuple, err
+}
+
 func TestListObjectsWarmsCheckCacheForStreaming(t *testing.T) {
-	ds := memory.New()
+	ds := &listObjectsReadCounter{OpenFGADatastore: memory.New()}
 	t.Cleanup(ds.Close)
 
 	model := testutils.MustTransformDSLToProtoWithID(`
@@ -65,9 +90,10 @@ func TestListObjectsWarmsCheckCacheForStreaming(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, []string{"document:1"}, unary.Objects)
+	unaryReads := ds.reads.Load()
 
 	stream := &listObjectsStreamRecorder{}
-	streamed, err := query.ExecuteStreamed(ctx, &openfgav1.StreamedListObjectsRequest{
+	_, err = query.ExecuteStreamed(ctx, &openfgav1.StreamedListObjectsRequest{
 		StoreId:  storeID,
 		Type:     "document",
 		Relation: "viewer",
@@ -75,5 +101,6 @@ func TestListObjectsWarmsCheckCacheForStreaming(t *testing.T) {
 	}, stream)
 	require.NoError(t, err)
 	require.Equal(t, unary.Objects, stream.objects)
-	require.Less(t, streamed.DatastoreQueryCount.Load(), unary.ResolutionMetadata.DatastoreQueryCount.Load())
+	streamedReads := ds.reads.Load() - unaryReads
+	require.Less(t, streamedReads, unaryReads)
 }
