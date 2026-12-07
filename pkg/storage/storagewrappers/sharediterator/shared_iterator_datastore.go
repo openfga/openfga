@@ -146,6 +146,7 @@ func (s *storageItem) unwrap() (*sharedIterator, bool, error) {
 	clone := s.iter.clone()
 	if clone == nil {
 		// The shared read was stopped or failed; remove it so later requests start a fresh read.
+		s.iter.Stop()
 		s.cleanup()
 		return nil, false, nil
 	}
