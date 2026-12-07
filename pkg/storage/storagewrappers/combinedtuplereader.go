@@ -44,7 +44,7 @@ type CombinedTupleReader struct {
 var _ storage.RelationshipTupleReader = (*CombinedTupleReader)(nil)
 
 // Resolver returns nil because the delegate's Resolver would ignore contextual tuples.
-func (c *CombinedTupleReader) Resolver(openfgav1.ConsistencyPreference) adapter.Resolver {
+func (c *CombinedTupleReader) Resolver(openfgav1.ConsistencyPreference) adapter.Solver {
 	return nil
 }
 

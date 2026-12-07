@@ -216,7 +216,7 @@ func TestBoundedConcurrencyWrapper_Exits_Early_If_Context_Error(t *testing.T) {
 	}
 }
 
-// fakeResolver is an adapter.Resolver that returns preconfigured results and records that it ran.
+// fakeResolver is an adapter.Solver that returns preconfigured results and records that it ran.
 type fakeResolver struct {
 	allowed bool
 	rows    []adapter.TupleRow
@@ -224,7 +224,7 @@ type fakeResolver struct {
 	called  bool
 }
 
-func (r *fakeResolver) Resolve(context.Context, string, ast.Subproblem, string, ...string) (bool, []adapter.TupleRow, error) {
+func (r *fakeResolver) Solve(context.Context, string, ast.Subproblem, string, ...string) (bool, []adapter.TupleRow, error) {
 	r.called = true
 	return r.allowed, r.rows, r.err
 }
@@ -249,7 +249,7 @@ func TestBoundedTupleReaderResolver(t *testing.T) {
 		got := b.Resolver(openfgav1.ConsistencyPreference_UNSPECIFIED)
 		br, ok := got.(*boundedResolver)
 		require.True(t, ok)
-		require.Same(t, inner, br.Resolver)
+		require.Same(t, inner, br.Solver)
 		require.Same(t, b, br.BoundedTupleReader)
 	})
 }
@@ -262,7 +262,7 @@ func TestBoundedResolverResolve(t *testing.T) {
 		inner := &fakeResolver{allowed: true}
 		r := &boundedResolver{b, inner}
 
-		allowed, _, err := r.Resolve(ctx, "store", ast.Subproblem{}, "anne", "1")
+		allowed, _, err := r.Solve(ctx, "store", ast.Subproblem{}, "anne", "1")
 		require.NoError(t, err)
 		require.True(t, allowed)
 		require.True(t, inner.called)
@@ -274,7 +274,7 @@ func TestBoundedResolverResolve(t *testing.T) {
 		b := NewBoundedTupleReader(memory.New(), &Operation{Method: apimethod.Check, Concurrency: 1})
 		r := &boundedResolver{b, &fakeResolver{err: wantErr}}
 
-		_, _, err := r.Resolve(ctx, "store", ast.Subproblem{}, "anne", "1")
+		_, _, err := r.Solve(ctx, "store", ast.Subproblem{}, "anne", "1")
 		require.ErrorIs(t, err, wantErr)
 		require.Empty(t, b.limiter, "slot released on error")
 	})
@@ -287,7 +287,7 @@ func TestBoundedResolverResolve(t *testing.T) {
 		cctx, cancel := context.WithCancel(ctx)
 		cancel()
 
-		_, _, err := r.Resolve(cctx, "store", ast.Subproblem{}, "anne", "1")
+		_, _, err := r.Solve(cctx, "store", ast.Subproblem{}, "anne", "1")
 		require.ErrorIs(t, err, context.Canceled)
 		require.False(t, inner.called, "delegate not reached when the slot can't be acquired")
 		require.Empty(t, b.limiter)
@@ -299,7 +299,7 @@ func TestBoundedResolverCountsItems(t *testing.T) {
 	rows := []adapter.TupleRow{{ObjectID: "1"}, {ObjectID: "2"}, {ObjectID: "3"}}
 	r := &boundedResolver{b, &fakeResolver{rows: rows}}
 
-	_, _, err := r.Resolve(context.Background(), "store", ast.Subproblem{}, "anne", "1")
+	_, _, err := r.Solve(context.Background(), "store", ast.Subproblem{}, "anne", "1")
 	require.NoError(t, err)
 
 	require.Equal(t, uint64(3), b.GetMetadata().DatastoreItemCount)

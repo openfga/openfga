@@ -89,7 +89,7 @@ type leafEvaluator func(ctx context.Context, l leaf) (branchResult, error)
 
 // weight1 resolves a group of weight-1 edges in a single resolver round-trip. When conditions are
 // encountered, the candidate rows are gathered and conditions are evaluated in-app.
-func (s *WeightedStrategy) weight1(ctx context.Context, req *Request, resolver adapter.Resolver, edges []*graph.WeightedAuthorizationModelEdge, operation string) (resp *Response, err error) {
+func (s *WeightedStrategy) weight1(ctx context.Context, req *Request, resolver adapter.Solver, edges []*graph.WeightedAuthorizationModelEdge, operation string) (resp *Response, err error) {
 	ctx, span := tracer.Start(ctx, "weighted.weight1", trace.WithAttributes(
 		attribute.String("tuple_key", req.GetTupleString()),
 		attribute.String("operation", operation),
@@ -150,7 +150,7 @@ func (s *WeightedStrategy) weight1(ctx context.Context, req *Request, resolver a
 		Weight:        1,
 		HasConditions: w.conditioned,
 	}
-	allowed, rows, err := resolver.Resolve(ctx, req.GetStoreID(), sub, w.subjID, w.objectID)
+	allowed, rows, err := resolver.Solve(ctx, req.GetStoreID(), sub, w.subjID, w.objectID)
 	if err != nil {
 		return nil, err
 	}

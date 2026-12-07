@@ -49,7 +49,7 @@ var (
 	_ storage.RelationshipTupleReader = (*BoundedTupleReader)(nil)
 	_ StorageInstrumentation          = (*BoundedTupleReader)(nil)
 	_ storage.TupleIterator           = (*countingTupleIterator)(nil)
-	_ adapter.Resolver                = (*boundedResolver)(nil)
+	_ adapter.Solver                  = (*boundedResolver)(nil)
 
 	concurrentReadDelayMsHistogram = promauto.NewHistogramVec(prometheus.HistogramOpts{
 		Namespace:                       build.ProjectName,
@@ -74,18 +74,18 @@ var (
 
 type boundedResolver struct {
 	*BoundedTupleReader
-	adapter.Resolver
+	adapter.Solver
 }
 
 // Resolve holds a concurrency slot for the duration of the synchronous resolve, releasing it
 // before returning. Bounding caps concurrent datastore queries, not the number of rows returned.
-func (r *boundedResolver) Resolve(ctx context.Context, storeID string, sub ast.Subproblem, subjectID string, objectIDs ...string) (bool, []adapter.TupleRow, error) {
+func (r *boundedResolver) Solve(ctx context.Context, storeID string, sub ast.Subproblem, subjectID string, objectIDs ...string) (bool, []adapter.TupleRow, error) {
 	if err := r.bound(ctx, "Resolver"); err != nil {
 		return false, nil, err
 	}
 	defer r.done()
 
-	allowed, rows, err := r.Resolver.Resolve(ctx, storeID, sub, subjectID, objectIDs...)
+	allowed, rows, err := r.Solver.Solve(ctx, storeID, sub, subjectID, objectIDs...)
 	r.countItems.Add(uint64(len(rows)))
 	return allowed, rows, err
 }
@@ -128,7 +128,7 @@ func (b *BoundedTupleReader) GetMetadata() Metadata {
 }
 
 // Resolver returns a concurrency-bounded Resolver, or nil if the delegate's is nil.
-func (b *BoundedTupleReader) Resolver(consistency openfgav1.ConsistencyPreference) adapter.Resolver {
+func (b *BoundedTupleReader) Resolver(consistency openfgav1.ConsistencyPreference) adapter.Solver {
 	inner := b.RelationshipTupleReader.Resolver(consistency)
 	if inner == nil {
 		return nil

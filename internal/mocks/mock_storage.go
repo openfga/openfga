@@ -134,10 +134,10 @@ func (mr *MockTupleBackendMockRecorder) ReadUsersetTuples(ctx, store, filter, op
 }
 
 // Resolver mocks base method.
-func (m *MockTupleBackend) Resolver(consistency openfgav1.ConsistencyPreference) adapter.Resolver {
+func (m *MockTupleBackend) Resolver(consistency openfgav1.ConsistencyPreference) adapter.Solver {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Resolver", consistency)
-	ret0, _ := ret[0].(adapter.Resolver)
+	ret0, _ := ret[0].(adapter.Solver)
 	return ret0
 }
 
@@ -267,10 +267,10 @@ func (mr *MockRelationshipTupleReaderMockRecorder) ReadUsersetTuples(ctx, store,
 }
 
 // Resolver mocks base method.
-func (m *MockRelationshipTupleReader) Resolver(consistency openfgav1.ConsistencyPreference) adapter.Resolver {
+func (m *MockRelationshipTupleReader) Resolver(consistency openfgav1.ConsistencyPreference) adapter.Solver {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Resolver", consistency)
-	ret0, _ := ret[0].(adapter.Resolver)
+	ret0, _ := ret[0].(adapter.Solver)
 	return ret0
 }
 
@@ -1027,10 +1027,10 @@ func (mr *MockOpenFGADatastoreMockRecorder) ReadUsersetTuples(ctx, store, filter
 }
 
 // Resolver mocks base method.
-func (m *MockOpenFGADatastore) Resolver(consistency openfgav1.ConsistencyPreference) adapter.Resolver {
+func (m *MockOpenFGADatastore) Resolver(consistency openfgav1.ConsistencyPreference) adapter.Solver {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Resolver", consistency)
-	ret0, _ := ret[0].(adapter.Resolver)
+	ret0, _ := ret[0].(adapter.Solver)
 	return ret0
 }
 

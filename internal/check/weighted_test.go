@@ -50,7 +50,7 @@ type fakeResolver struct {
 	err     error
 }
 
-func (f *fakeResolver) Resolve(_ context.Context, _ string, sub ast.Subproblem, subjectID string, objectIDs ...string) (bool, []adapter.TupleRow, error) {
+func (f *fakeResolver) Solve(_ context.Context, _ string, sub ast.Subproblem, subjectID string, objectIDs ...string) (bool, []adapter.TupleRow, error) {
 	f.calls++
 	f.gotSub, f.gotSubID, f.gotObjIDs = sub, subjectID, objectIDs
 	return f.allowed, f.rows, f.err
@@ -58,7 +58,7 @@ func (f *fakeResolver) Resolve(_ context.Context, _ string, sub ast.Subproblem, 
 
 // runWeight1 resolves object#relation@user against r, forwarding the entry node's weight-1 edges as
 // a union (the common entry shape).
-func runWeight1(t *testing.T, g *modelgraph.AuthorizationModelGraph, r adapter.Resolver, object, relation, user string, ctxTuples ...*openfgav1.TupleKey) (bool, error) {
+func runWeight1(t *testing.T, g *modelgraph.AuthorizationModelGraph, r adapter.Solver, object, relation, user string, ctxTuples ...*openfgav1.TupleKey) (bool, error) {
 	t.Helper()
 	req, err := NewRequest(RequestParams{
 		StoreID:          "store1",

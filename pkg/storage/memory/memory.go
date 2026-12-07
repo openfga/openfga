@@ -198,7 +198,7 @@ func WithMaxTypesPerAuthorizationModel(n int) StorageOption {
 }
 
 // Resolver see [storage.RelationshipTupleReader].Resolver.
-func (s *MemoryBackend) Resolver(_ openfgav1.ConsistencyPreference) adapter.Resolver {
+func (s *MemoryBackend) Resolver(_ openfgav1.ConsistencyPreference) adapter.Solver {
 	return nil
 }
 

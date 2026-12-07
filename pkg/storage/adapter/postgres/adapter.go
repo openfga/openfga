@@ -21,7 +21,7 @@ type DBTX interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-var _ adapter.Resolver = (*Adapter)(nil)
+var _ adapter.Solver = (*Adapter)(nil)
 
 type Adapter struct {
 	db DBTX
@@ -31,7 +31,7 @@ func NewAdapter(db DBTX) *Adapter {
 	return &Adapter{db: db}
 }
 
-func (a *Adapter) Resolve(
+func (a *Adapter) Solve(
 	ctx context.Context,
 	storeID string,
 	sub ast.Subproblem,

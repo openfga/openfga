@@ -320,7 +320,7 @@ func (s *Datastore) Close() {
 }
 
 // Resolver see [storage.RelationshipTupleReader].Resolver.
-func (s *Datastore) Resolver(consistency openfgav1.ConsistencyPreference) adapter.Resolver {
+func (s *Datastore) Resolver(consistency openfgav1.ConsistencyPreference) adapter.Solver {
 	pool := s.getPgxPool(consistency)
 	if pool == nil {
 		return nil

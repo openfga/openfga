@@ -92,7 +92,7 @@ func NewCachedTupleReader(
 }
 
 // Resolver see [storage.RelationshipTupleReader].Resolver.
-func (c *CachedTupleReader) Resolver(consistency openfgav1.ConsistencyPreference) adapter.Resolver {
+func (c *CachedTupleReader) Resolver(consistency openfgav1.ConsistencyPreference) adapter.Solver {
 	return c.delegate.Resolver(consistency)
 }
 

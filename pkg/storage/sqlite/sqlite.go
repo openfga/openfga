@@ -172,7 +172,7 @@ func NewWithDB(db *sql.DB, cfg *sqlcommon.Config) (*Datastore, error) {
 }
 
 // Resolver see [storage.RelationshipTupleReader].Resolver.
-func (s *Datastore) Resolver(_ openfgav1.ConsistencyPreference) adapter.Resolver {
+func (s *Datastore) Resolver(_ openfgav1.ConsistencyPreference) adapter.Solver {
 	return sqliteadapter.NewAdapter(s.db)
 }
 

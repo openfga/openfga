@@ -14,8 +14,8 @@ type TupleRow struct {
 	Children      []TupleRow
 }
 
-type Resolver interface {
-	Resolve(
+type Solver interface {
+	Solve(
 		ctx context.Context,
 		storeID string,
 		sub ast.Subproblem,

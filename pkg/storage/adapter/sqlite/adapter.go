@@ -1,4 +1,4 @@
-// Package sqlite implements adapter.Resolver for the SQLite tuple schema, which
+// Package sqlite implements adapter.Solver for the SQLite tuple schema, which
 // stores the subject in discrete columns (user_object_type, user_object_id,
 // user_relation) rather than the packed _user column Postgres/MySQL use.
 package sqlite
@@ -20,7 +20,7 @@ type DBTX interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-var _ adapter.Resolver = (*Adapter)(nil)
+var _ adapter.Solver = (*Adapter)(nil)
 
 type Adapter struct {
 	db DBTX
@@ -30,7 +30,7 @@ func NewAdapter(db DBTX) *Adapter {
 	return &Adapter{db: db}
 }
 
-func (a *Adapter) Resolve(
+func (a *Adapter) Solve(
 	ctx context.Context,
 	storeID string,
 	sub ast.Subproblem,
