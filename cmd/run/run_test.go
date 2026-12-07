@@ -1624,16 +1624,19 @@ func TestParseConfigChangelogHorizonOffset(t *testing.T) {
 		want    time.Duration
 		wantErr string
 	}{
-		"unset_defaults_to_zero":      {want: 0},
-		"flag_bare_integer_is_minute": {args: []string{"--changelog-horizon-offset", "5"}, want: 5 * time.Minute},
-		"flag_duration":               {args: []string{"--changelog-horizon-offset=30s"}, want: 30 * time.Second},
-		"env_bare_integer_is_minute":  {env: "5", want: 5 * time.Minute},
-		"env_duration":                {env: "30s", want: 30 * time.Second},
-		"yaml_integer_is_minute":      {yaml: "changelogHorizonOffset: 5\n", want: 5 * time.Minute},
-		"yaml_integral_float":         {yaml: "changelogHorizonOffset: 5.0\n", want: 5 * time.Minute},
-		"yaml_duration":               {yaml: "changelogHorizonOffset: 30s\n", want: 30 * time.Second},
-		"flag_overrides_env":          {args: []string{"--changelog-horizon-offset=30s"}, env: "7", want: 30 * time.Second},
-		"env_overrides_yaml":          {env: "30s", yaml: "changelogHorizonOffset: 5\n", want: 30 * time.Second},
+		"unset_defaults_to_zero":          {want: 0},
+		"flag_bare_integer_is_minute":     {args: []string{"--changelog-horizon-offset", "5"}, want: 5 * time.Minute},
+		"flag_duration":                   {args: []string{"--changelog-horizon-offset=30s"}, want: 30 * time.Second},
+		"env_bare_integer_is_minute":      {env: "5", want: 5 * time.Minute},
+		"env_duration":                    {env: "30s", want: 30 * time.Second},
+		"yaml_integer_is_minute":          {yaml: "changelogHorizonOffset: 5\n", want: 5 * time.Minute},
+		"yaml_integral_float":             {yaml: "changelogHorizonOffset: 5.0\n", want: 5 * time.Minute},
+		"yaml_duration":                   {yaml: "changelogHorizonOffset: 30s\n", want: 30 * time.Second},
+		"flag_overrides_env":              {args: []string{"--changelog-horizon-offset=30s"}, env: "7", want: 30 * time.Second},
+		"env_overrides_yaml":              {env: "30s", yaml: "changelogHorizonOffset: 5\n", want: 30 * time.Second},
+		"yaml_empty_string_keeps_default": {yaml: "changelogHorizonOffset: \"\"\n", want: 0},
+		// A non-scalar must fail startup rather than be silently ignored.
+		"yaml_list_rejected": {yaml: "changelogHorizonOffset: [5]\n", wantErr: "changelogHorizonOffset: unable to cast"},
 		// Fractions are rejected so that a value is never silently truncated.
 		"env_fraction_rejected":  {env: "0.5", wantErr: "use an integer (minutes) or a duration"},
 		"yaml_fraction_rejected": {yaml: "changelogHorizonOffset: 0.5\n", wantErr: "use an integer (minutes) or a duration"},

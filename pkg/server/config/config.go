@@ -857,21 +857,26 @@ func ParseChangelogHorizonOffset(s string) (time.Duration, error) {
 		if minutes > math.MaxInt64/int64(time.Minute) {
 			return 0, fmt.Errorf("changelog horizon offset %q exceeds the maximum representable duration", s)
 		}
-		return checkHorizonOffsetNotNegative(s, time.Duration(minutes)*time.Minute, minutes < 0)
+		return validateHorizonOffset(s, time.Duration(minutes)*time.Minute, minutes < 0)
 	}
 
 	d, err := time.ParseDuration(s)
 	if err != nil {
 		return 0, fmt.Errorf("invalid changelog horizon offset %q: use an integer (minutes) or a duration such as 30s", s)
 	}
-	return checkHorizonOffsetNotNegative(s, d, d < 0)
+	return validateHorizonOffset(s, d, d < 0)
 }
 
-// checkHorizonOffsetNotNegative rejects negatives because they move the horizon into the future.
+// validateHorizonOffset rejects negatives, which move the horizon into the future, and values the
+// storage backends cannot honor: ChangelogBackend takes millisecond granularity and Postgres
+// truncates anything finer, turning a positive offset into zero.
 // The sign is passed separately since a huge negative integer overflows the multiplication.
-func checkHorizonOffsetNotNegative(s string, d time.Duration, negative bool) (time.Duration, error) {
+func validateHorizonOffset(s string, d time.Duration, negative bool) (time.Duration, error) {
 	if negative {
 		return 0, fmt.Errorf("changelog horizon offset %q must not be negative", s)
+	}
+	if d%time.Millisecond != 0 {
+		return 0, fmt.Errorf("changelog horizon offset %q must be a whole number of milliseconds", s)
 	}
 	return d, nil
 }

@@ -1380,6 +1380,9 @@ func TestParseChangelogHorizonOffset(t *testing.T) {
 			"octal_integer":           {"010", 8 * time.Minute},
 			"seconds":                 {"30s", 30 * time.Second},
 			"compound_duration":       {"1m30s", 90 * time.Second},
+			"one_millisecond":         {"1ms", time.Millisecond},
+			"seconds_and_millis":      {"1s500ms", 1500 * time.Millisecond},
+			"zero_duration":           {"0s", 0},
 			"max_integer_minutes":     {strconv.FormatInt(maxMinutes, 10), time.Duration(maxMinutes) * time.Minute},
 		}
 		for name, tc := range tests {
@@ -1401,9 +1404,13 @@ func TestParseChangelogHorizonOffset(t *testing.T) {
 			"not_a_number":       {"abc", "use an integer (minutes) or a duration"},
 			"empty":              {"", "use an integer (minutes) or a duration"},
 			"overflowing_int":    {strconv.FormatInt(maxMinutes+1, 10), "exceeds"},
-			"negative_integer":   {"-5", "must not be negative"},
-			"negative_duration":  {"-30s", "must not be negative"},
-			"min_int64":          {strconv.FormatInt(math.MinInt64, 10), "must not be negative"},
+			// Storage backends take millisecond granularity; Postgres truncates anything finer to zero.
+			"sub_millisecond":        {"500us", "whole number of milliseconds"},
+			"fractional_millisecond": {"1500us", "whole number of milliseconds"},
+			"nanoseconds":            {"1ns", "whole number of milliseconds"},
+			"negative_integer":       {"-5", "must not be negative"},
+			"negative_duration":      {"-30s", "must not be negative"},
+			"min_int64":              {strconv.FormatInt(math.MinInt64, 10), "must not be negative"},
 		}
 		for name, tc := range tests {
 			t.Run(name, func(t *testing.T) {

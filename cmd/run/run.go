@@ -34,6 +34,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/rs/cors"
+	"github.com/spf13/cast"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
@@ -414,12 +415,20 @@ func ReadConfig() (*serverconfig.Config, error) {
 		return nil, fmt.Errorf("failed to unmarshal server config: %w", err)
 	}
 
-	if offset := viper.GetString("changelogHorizonOffset"); offset != "" {
-		d, err := serverconfig.ParseChangelogHorizonOffset(offset)
+	// IsSet plus ToStringE, not GetString: GetString turns a non-scalar such as a list into "",
+	// which would silently keep the default instead of failing startup.
+	if viper.IsSet("changelogHorizonOffset") {
+		offset, err := cast.ToStringE(viper.Get("changelogHorizonOffset"))
 		if err != nil {
-			return nil, fmt.Errorf("failed to parse server config: %w", err)
+			return nil, fmt.Errorf("failed to parse server config: changelogHorizonOffset: %w", err)
 		}
-		config.ChangelogHorizonOffsetDuration = d
+		if offset != "" {
+			d, err := serverconfig.ParseChangelogHorizonOffset(offset)
+			if err != nil {
+				return nil, fmt.Errorf("failed to parse server config: %w", err)
+			}
+			config.ChangelogHorizonOffsetDuration = d
+		}
 	}
 
 	return config, nil
