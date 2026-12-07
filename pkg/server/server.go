@@ -175,7 +175,7 @@ type Server struct {
 	transport                        gateway.Transport
 	resolveNodeLimit                 uint32
 	resolveNodeBreadthLimit          uint32
-	changelogHorizonOffset           int
+	changelogHorizonOffset           time.Duration
 	readChangesMaxPageSize           int32
 	listObjectsDeadline              time.Duration
 	listObjectsMaxResults            uint32
@@ -336,10 +336,10 @@ func WithResolveNodeBreadthLimit(limit uint32) OpenFGAServiceV1Option {
 	}
 }
 
-// WithChangelogHorizonOffset sets an offset (in minutes) from the current time.
+// WithChangelogHorizonOffsetDuration sets an offset from the current time.
 // Changes that occur after this offset will not be included in the response of ReadChanges API.
 // If your datastore is eventually consistent or if you have a database with replication delay, we recommend setting this (e.g. 1 minute).
-func WithChangelogHorizonOffset(offset int) OpenFGAServiceV1Option {
+func WithChangelogHorizonOffsetDuration(offset time.Duration) OpenFGAServiceV1Option {
 	return func(s *Server) {
 		s.changelogHorizonOffset = offset
 	}
@@ -891,7 +891,7 @@ func NewServerWithOpts(opts ...OpenFGAServiceV1Option) (*Server, error) {
 		logger:                           logger.NewNoopLogger(),
 		encoder:                          encoder.NewBase64Encoder(),
 		transport:                        gateway.NewNoopTransport(),
-		changelogHorizonOffset:           serverconfig.DefaultChangelogHorizonOffset,
+		changelogHorizonOffset:           serverconfig.DefaultChangelogHorizonOffset * time.Minute,
 		readChangesMaxPageSize:           serverconfig.DefaultReadChangesMaxPageSize,
 		resolveNodeLimit:                 serverconfig.DefaultResolveNodeLimit,
 		resolveNodeBreadthLimit:          serverconfig.DefaultResolveNodeBreadthLimit,

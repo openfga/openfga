@@ -10,6 +10,10 @@ Try to keep listed changes to a concise bulleted list of simple explanations of 
 ### Added
 - Added additional coverage to the check matrix tests, specifically `and` relations combined with `but not` where the leaf is a TTU, userset, or wildcard. [#3446](https://github.com/openfga/openfga/pull/3446)
 
+### Changed
+- `changelogHorizonOffset` (`--changelog-horizon-offset`, `OPENFGA_CHANGELOG_HORIZON_OFFSET`) now also accepts a duration such as `30s`, allowing sub-minute offsets. A bare integer still means minutes, so existing configurations are unchanged. Negative values are now rejected, since they moved the horizon into the future.
+  - **Breaking change:** This only applies if you use openfga as a library. `server.WithChangelogHorizonOffset(int)` is now `server.WithChangelogHorizonOffsetDuration(time.Duration)`, `commands.WithReadChangeQueryHorizonOffset(int)` is now `commands.WithReadChangeQueryHorizonOffsetDuration(time.Duration)`, and `Config.ChangelogHorizonOffset` (`int`) is now `Config.ChangelogHorizonOffsetDuration` (`time.Duration`).
+
 ## [1.23.0] - 2026-11-20
 ### Added
 - Added a typed query AST and a `Querier` interface so backends can run queries as structured statements instead of hand-built SQL. This lays the groundwork for future SQL optimizations. [#3316](https://github.com/openfga/openfga/pull/3316)

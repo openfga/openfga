@@ -54,7 +54,7 @@ func (s *Server) ReadChanges(ctx context.Context, req *openfgav1.ReadChangesRequ
 		commands.WithReadChangesQueryLogger(s.logger),
 		commands.WithReadChangesQueryEncoder(s.encoder),
 		commands.WithContinuationTokenSerializer(s.tokenSerializer),
-		commands.WithReadChangeQueryHorizonOffset(s.changelogHorizonOffset),
+		commands.WithReadChangeQueryHorizonOffsetDuration(s.changelogHorizonOffset),
 	)
 	return q.Execute(ctx, req)
 }

@@ -1280,7 +1280,7 @@ func TestDefaultConfig(t *testing.T) {
 
 	val = res.Get("properties.changelogHorizonOffset.default")
 	require.True(t, val.Exists())
-	require.EqualValues(t, val.Int(), cfg.ChangelogHorizonOffset)
+	require.EqualValues(t, val.Int(), cfg.ChangelogHorizonOffsetDuration)
 
 	val = res.Get("properties.resolveNodeBreadthLimit.default")
 	require.True(t, val.Exists())
@@ -1614,6 +1614,70 @@ func TestParseConfigCacheTTLJitterPercentageFromEnv(t *testing.T) {
 	cfg, err := ReadConfig()
 	require.NoError(t, err)
 	require.Equal(t, uint32(18), cfg.CacheTTLJitterPercentage)
+}
+
+func TestParseConfigChangelogHorizonOffset(t *testing.T) {
+	tests := map[string]struct {
+		args    []string
+		env     string
+		yaml    string
+		want    time.Duration
+		wantErr string
+	}{
+		"unset_defaults_to_zero":      {want: 0},
+		"flag_bare_integer_is_minute": {args: []string{"--changelog-horizon-offset", "5"}, want: 5 * time.Minute},
+		"flag_duration":               {args: []string{"--changelog-horizon-offset=30s"}, want: 30 * time.Second},
+		"env_bare_integer_is_minute":  {env: "5", want: 5 * time.Minute},
+		"env_duration":                {env: "30s", want: 30 * time.Second},
+		"yaml_integer_is_minute":      {yaml: "changelogHorizonOffset: 5\n", want: 5 * time.Minute},
+		"yaml_integral_float":         {yaml: "changelogHorizonOffset: 5.0\n", want: 5 * time.Minute},
+		"yaml_duration":               {yaml: "changelogHorizonOffset: 30s\n", want: 30 * time.Second},
+		"flag_overrides_env":          {args: []string{"--changelog-horizon-offset=30s"}, env: "7", want: 30 * time.Second},
+		"env_overrides_yaml":          {env: "30s", yaml: "changelogHorizonOffset: 5\n", want: 30 * time.Second},
+		// Fractions are rejected so that a value is never silently truncated.
+		"env_fraction_rejected":  {env: "0.5", wantErr: "use an integer (minutes) or a duration"},
+		"yaml_fraction_rejected": {yaml: "changelogHorizonOffset: 0.5\n", wantErr: "use an integer (minutes) or a duration"},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			util.PrepareTempConfigFile(t, tc.yaml)
+			if tc.env != "" {
+				t.Setenv("OPENFGA_CHANGELOG_HORIZON_OFFSET", tc.env)
+			}
+
+			runCmd := NewRunCommand()
+			runCmd.RunE = func(cmd *cobra.Command, _ []string) error {
+				return nil
+			}
+			rootCmd := cmd.NewRootCommand()
+			rootCmd.AddCommand(runCmd)
+			rootCmd.SetArgs(append([]string{"run"}, tc.args...))
+			require.NoError(t, rootCmd.Execute())
+
+			cfg, err := ReadConfig()
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, cfg.ChangelogHorizonOffsetDuration)
+		})
+	}
+
+	t.Run("flag_fraction_rejected", func(t *testing.T) {
+		viper.Reset()
+		t.Cleanup(viper.Reset)
+		util.PrepareTempConfigDir(t)
+
+		runCmd := NewRunCommand()
+		rootCmd := cmd.NewRootCommand()
+		rootCmd.AddCommand(runCmd)
+		rootCmd.SetArgs([]string{"run", "--changelog-horizon-offset=0.5"})
+		require.ErrorContains(t, rootCmd.Execute(), "use an integer (minutes) or a duration")
+	})
 }
 
 func TestRunCommandConfigIsMerged(t *testing.T) {

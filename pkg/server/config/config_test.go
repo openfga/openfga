@@ -3,7 +3,9 @@ package config
 import (
 	"bytes"
 	"io"
+	"math"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -1361,5 +1363,53 @@ func TestPlaygroundAddr(t *testing.T) {
 		cfg := DefaultConfig()
 		cfg.Playground.Port = 9090
 		require.Equal(t, "127.0.0.1:9090", cfg.Playground.PlaygroundAddr())
+	})
+}
+
+func TestParseChangelogHorizonOffset(t *testing.T) {
+	const maxMinutes = math.MaxInt64 / int64(time.Minute)
+
+	t.Run("valid", func(t *testing.T) {
+		tests := map[string]struct {
+			input string
+			want  time.Duration
+		}{
+			"bare_integer_is_minutes": {"5", 5 * time.Minute},
+			"zero":                    {"0", 0},
+			"hex_integer":             {"0x10", 16 * time.Minute},
+			"octal_integer":           {"010", 8 * time.Minute},
+			"seconds":                 {"30s", 30 * time.Second},
+			"compound_duration":       {"1m30s", 90 * time.Second},
+			"max_integer_minutes":     {strconv.FormatInt(maxMinutes, 10), time.Duration(maxMinutes) * time.Minute},
+		}
+		for name, tc := range tests {
+			t.Run(name, func(t *testing.T) {
+				got, err := ParseChangelogHorizonOffset(tc.input)
+				require.NoError(t, err)
+				require.Equal(t, tc.want, got)
+			})
+		}
+	})
+
+	t.Run("invalid", func(t *testing.T) {
+		tests := map[string]struct {
+			input   string
+			wantErr string
+		}{
+			// Only the strict parser rejects a fraction; a float parser would accept it.
+			"fractional_minutes": {"0.5", "use an integer (minutes) or a duration"},
+			"not_a_number":       {"abc", "use an integer (minutes) or a duration"},
+			"empty":              {"", "use an integer (minutes) or a duration"},
+			"overflowing_int":    {strconv.FormatInt(maxMinutes+1, 10), "exceeds"},
+			"negative_integer":   {"-5", "must not be negative"},
+			"negative_duration":  {"-30s", "must not be negative"},
+			"min_int64":          {strconv.FormatInt(math.MinInt64, 10), "must not be negative"},
+		}
+		for name, tc := range tests {
+			t.Run(name, func(t *testing.T) {
+				_, err := ParseChangelogHorizonOffset(tc.input)
+				require.ErrorContains(t, err, tc.wantErr)
+			})
+		}
 	})
 }
