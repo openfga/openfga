@@ -30,6 +30,10 @@ func TestMatrixPostgres(t *testing.T) {
 //	runMatrixWithEngine(t, "sqlite")
 //}
 
+func TestMatrixSqliteMemory(t *testing.T) {
+	runMatrixWithEngine(t, "sqlite:memory")
+}
+
 func runMatrixWithEngine(t *testing.T, engine string) {
 	t.Cleanup(func() {
 		goleak.VerifyNone(t)

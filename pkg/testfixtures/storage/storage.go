@@ -81,6 +81,8 @@ func RunDatastoreTestContainer(t testing.TB, engine string) DatastoreTestContain
 		return memoryTestContainer{}
 	case "sqlite":
 		return NewSqliteTestContainer().RunSqliteTestDatabase(t)
+	case "sqlite:memory":
+		return NewSqliteTestContainer().RunSqliteInMemoryTestDatabase(t)
 	default:
 		t.Fatalf("unsupported datastore engine: %q", engine)
 		return nil

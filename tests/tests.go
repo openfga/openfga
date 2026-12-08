@@ -90,19 +90,12 @@ func StartServerWithContext(t testing.TB, cfg *serverconfig.Config, serverCtx *r
 	testutils.EnsureServiceHealthy(t, cfg.GRPC.Addr, cfg.HTTP.Addr, nil)
 }
 
-// BuildClientInterface sets up test client interface to be used for matrix test.
-func BuildClientInterface(t *testing.T, engine string, experimentals []string) ClientInterface {
-	return BuildClientInterfaceWithPlanner(t, engine, experimentals, nil)
-}
-
-// BuildClientInterfaceWithPlanner allows us to force a Check Planner's selection in test, rather than rely on sampling.
-func BuildClientInterfaceWithPlanner(t *testing.T, engine string, experimentals []string, p planner.Manager) ClientInterface {
+func matrixTestConfig(experimentals []string) *serverconfig.Config {
 	cfg := testutils.MustDefaultConfigForParallelTests()
 	if len(experimentals) > 0 {
 		cfg.Experimentals = append(cfg.Experimentals, experimentals...)
 	}
 	cfg.Log.Level = "error"
-	cfg.Datastore.Engine = engine
 	cfg.ListUsersDeadline = 0   // no deadline
 	cfg.ListObjectsDeadline = 0 // no deadline
 	cfg.SharedIterator.Enabled = true
@@ -110,13 +103,24 @@ func BuildClientInterfaceWithPlanner(t *testing.T, engine string, experimentals 
 	cfg.CheckIteratorCache.Enabled = true
 	cfg.ListObjectsIteratorCache.Enabled = true
 	cfg.ContextPropagationToDatastore = true
+	return cfg
+}
 
-	serverCtx := &run.ServerContext{
-		Logger:  logger.MustNewLogger(cfg.Log.Format, cfg.Log.Level, cfg.Log.TimestampFormat),
-		Planner: p,
-	}
+func clientFor(t *testing.T, cfg *serverconfig.Config, p planner.Manager) ClientInterface {
+	logger := logger.MustNewLogger(cfg.Log.Format, cfg.Log.Level, cfg.Log.TimestampFormat)
+	serverCtx := &run.ServerContext{Logger: logger, Planner: p}
 	StartServerWithContext(t, cfg, serverCtx)
-
 	conn := testutils.CreateGrpcConnection(t, cfg.GRPC.Addr)
 	return openfgav1.NewOpenFGAServiceClient(conn)
+}
+
+// BuildClientInterface sets up test client interface to be used for matrix test.
+func BuildClientInterface(t *testing.T, engine string, experimentals []string) ClientInterface {
+	return BuildClientInterfaceWithPlanner(t, engine, experimentals, nil)
+}
+
+func BuildClientInterfaceWithPlanner(t *testing.T, engine string, experimentals []string, p planner.Manager) ClientInterface {
+	cfg := matrixTestConfig(experimentals)
+	cfg.Datastore.Engine = engine
+	return clientFor(t, cfg, p)
 }
