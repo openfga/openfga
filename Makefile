@@ -50,11 +50,11 @@ $(GO_BIN)/CompileDaemon:
 
 $(GO_BIN)/openfga: install
 
-# Install the pinned version every time so a stale mockgen binary isn't reused.
+# Install the pinned version into $(GO_BIN) and prepend it to PATH so a stale mockgen binary isn't reused.
 generate-mocks: ## Generate mock stubs
 	${call print, "Generating mock stubs"}
-	@go install -v go.uber.org/mock/mockgen@$(MOCKGEN_VERSION)
-	@go generate ./...
+	@GOBIN="$(GO_BIN)" go install -v go.uber.org/mock/mockgen@$(MOCKGEN_VERSION)
+	@PATH="$(GO_BIN):$$PATH" go generate ./...
 
 #-----------------------------------------------------------------------------------------------------------------------
 # Building & Installing
