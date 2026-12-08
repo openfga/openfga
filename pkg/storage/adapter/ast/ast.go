@@ -15,7 +15,7 @@ const (
 
 type RewriteNode struct {
 	Kind             RewriteKind
-	Relation         string 
+	Relation         string
 	TuplesetRelation string
 	SubjectType      string
 	SubjectRelation  string
@@ -27,7 +27,7 @@ type Subproblem struct {
 	Rewrite        []RewriteNode
 	ObjectType     string
 	ObjectRelation string
-	Weight 		   int
+	Weight         int
 	HasConditions  bool
 }
 
