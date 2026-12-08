@@ -852,8 +852,7 @@ func verifyAuthzenBaseURL(rawURL string) error {
 // ParseChangelogHorizonOffset parses an integer number of minutes or a duration such as "30s".
 // A bare integer means minutes so that existing configurations keep their meaning.
 func ParseChangelogHorizonOffset(s string) (time.Duration, error) {
-	// Base 0 matches the integer parsing this setting used before durations were accepted.
-	if minutes, err := strconv.ParseInt(s, 0, 64); err == nil {
+	if minutes, err := strconv.ParseInt(s, 10, 64); err == nil {
 		if minutes > math.MaxInt64/int64(time.Minute) {
 			return 0, fmt.Errorf("changelog horizon offset %q exceeds the maximum representable duration", s)
 		}

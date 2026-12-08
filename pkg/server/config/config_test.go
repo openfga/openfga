@@ -1376,8 +1376,7 @@ func TestParseChangelogHorizonOffset(t *testing.T) {
 		}{
 			"bare_integer_is_minutes": {"5", 5 * time.Minute},
 			"zero":                    {"0", 0},
-			"hex_integer":             {"0x10", 16 * time.Minute},
-			"octal_integer":           {"010", 8 * time.Minute},
+			"leading_zero_is_decimal": {"010", 10 * time.Minute},
 			"seconds":                 {"30s", 30 * time.Second},
 			"compound_duration":       {"1m30s", 90 * time.Second},
 			"one_millisecond":         {"1ms", time.Millisecond},
@@ -1404,6 +1403,9 @@ func TestParseChangelogHorizonOffset(t *testing.T) {
 			"not_a_number":       {"abc", "use an integer (minutes) or a duration"},
 			"empty":              {"", "use an integer (minutes) or a duration"},
 			"overflowing_int":    {strconv.FormatInt(maxMinutes+1, 10), "exceeds"},
+			"hex_integer":        {"0x10", "use an integer (minutes) or a duration"},
+			"binary_integer":     {"0b101", "use an integer (minutes) or a duration"},
+			"octal_prefix":       {"0o10", "use an integer (minutes) or a duration"},
 			// Storage backends take millisecond granularity; Postgres truncates anything finer to zero.
 			"sub_millisecond":        {"500us", "whole number of milliseconds"},
 			"fractional_millisecond": {"1500us", "whole number of milliseconds"},
