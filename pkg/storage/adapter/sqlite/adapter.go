@@ -48,6 +48,10 @@ func (a *Adapter) Solve(
 
 // resolveUnconditionalDirect compiles the rewrite into a single EXISTS query whose HAVING counts
 // the matching tuples per leaf. See the Postgres adapter for the rationale on per-leaf scoping.
+//
+// Subject columns the leaves agree on are hoisted into the WHERE pre-filter (see computeColumnPins)
+// and omitted from each per-leaf FILTER; columns that vary across leaves (e.g. user_object_id when
+// a wildcard leaf sits beside a concrete one) stay in the FILTER so rows are counted per leaf.
 func (a *Adapter) resolveUnconditionalDirect(
 	ctx context.Context,
 	storeID string,
@@ -55,6 +59,30 @@ func (a *Adapter) resolveUnconditionalDirect(
 	subjectID string,
 	objectIDs []string,
 ) (bool, []adapter.TupleRow, error) {
+	query, args, err := buildUnconditionalQuery(storeID, subp, subjectID, objectIDs)
+	if err != nil {
+		return false, nil, err
+	}
+	if query == "" {
+		return false, nil, nil
+	}
+
+	var exists int
+	if err := a.db.QueryRowContext(ctx, query, args...).Scan(&exists); err != nil {
+		return false, nil, err
+	}
+	return exists == 1, nil, nil
+}
+
+// buildUnconditionalDirect compiles the EXISTS/GROUP BY/HAVING query. It returns an empty query when
+// the rewrite has no direct leaves (nothing this adapter can affirm by counting tuples).
+func buildUnconditionalQuery(storeID string, subp ast.Subproblem, subjectID string, objectIDs []string) (string, []any, error) {
+	leaves := collectDirectLeaves(subp, subjectID)
+	if len(leaves) == 0 {
+		return "", nil, nil
+	}
+	pins := computeColumnPins(leaves)
+
 	var sb strings.Builder
 	args := make([]any, 0, 4+2*len(subp.Rewrite))
 
@@ -64,19 +92,18 @@ func (a *Adapter) resolveUnconditionalDirect(
 	args = append(args, subp.ObjectType)
 	sb.WriteString("\n    AND object_id IN (")
 	writeStringList(&sb, &args, objectIDs)
-	sb.WriteString(")\n    AND relation IN (")
-	writeStringList(&sb, &args, collectDirectRelations(subp))
-	sb.WriteString(")\n    AND (condition_name IS NULL OR condition_name = '')\n  GROUP BY object_id\n  HAVING ")
-	if err := writeHavingExpr(&sb, &args, subp, subjectID, 0); err != nil {
-		return false, nil, err
+	sb.WriteByte(')')
+	const indent = "\n    AND "
+	writeWhereColumn(&sb, &args, indent, "relation", pins.relations)
+	writeWhereColumn(&sb, &args, indent, "user_object_type", pins.types)
+	writeWhereColumn(&sb, &args, indent, "user_object_id", pins.ids)
+	writeWhereColumn(&sb, &args, indent, "user_relation", pins.userRels)
+	sb.WriteString("\n    AND (condition_name IS NULL OR condition_name = '')\n  GROUP BY object_id\n  HAVING ")
+	if err := writeHavingExpr(&sb, &args, subp, subjectID, pins, 0); err != nil {
+		return "", nil, err
 	}
 	sb.WriteString("\n)")
-
-	var exists int
-	if err := a.db.QueryRowContext(ctx, sb.String(), args...).Scan(&exists); err != nil {
-		return false, nil, err
-	}
-	return exists == 1, nil, nil
+	return sb.String(), args, nil
 }
 
 // resolveConditionedDirect gathers the candidate tuples so the engine can evaluate CEL and the set
@@ -88,36 +115,12 @@ func (a *Adapter) resolveConditionedDirect(
 	subjectID string,
 	objectIDs []string,
 ) (bool, []adapter.TupleRow, error) {
-	leaves := collectDirectLeaves(subp, subjectID)
-	if len(leaves) == 0 {
+	query, args := buildConditionedQuery(storeID, subp, subjectID, objectIDs)
+	if query == "" {
 		return false, nil, nil
 	}
 
-	var sb strings.Builder
-	args := make([]any, 0, 2+len(objectIDs)+5*len(leaves))
-	sb.WriteString("SELECT user_object_id, relation, COALESCE(condition_name, ''), condition_context\nFROM tuple\nWHERE store = ?")
-	args = append(args, storeID)
-	sb.WriteString("\n  AND object_type = ?")
-	args = append(args, subp.ObjectType)
-	sb.WriteString("\n  AND object_id IN (")
-	writeStringList(&sb, &args, objectIDs)
-	sb.WriteString(")\n  AND (")
-	for i, l := range leaves {
-		if i > 0 {
-			sb.WriteString(" OR ")
-		}
-		sb.WriteString("(relation = ? AND user_object_type = ? AND user_object_id = ? AND user_relation = ?")
-		args = append(args, l.relation, l.subjType, l.subjID, l.subjRel)
-		if l.condition == "" {
-			sb.WriteString(" AND (condition_name IS NULL OR condition_name = ''))")
-			continue
-		}
-		sb.WriteString(" AND condition_name = ?)")
-		args = append(args, l.condition)
-	}
-	sb.WriteString(")")
-
-	rows, err := a.db.QueryContext(ctx, sb.String(), args...)
+	rows, err := a.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return false, nil, err
 	}
@@ -135,6 +138,41 @@ func (a *Adapter) resolveConditionedDirect(
 		return false, nil, err
 	}
 	return len(results) > 0, results, nil
+}
+
+// buildConditionedQuery compiles the row-gathering query. It returns an empty query when the rewrite
+// has no direct leaves. Subject columns shared by every leaf are hoisted into the WHERE pre-filter;
+// per-leaf OR terms carry only the columns that vary plus the leaf's condition predicate.
+func buildConditionedQuery(storeID string, subp ast.Subproblem, subjectID string, objectIDs []string) (string, []any) {
+	leaves := collectDirectLeaves(subp, subjectID)
+	if len(leaves) == 0 {
+		return "", nil
+	}
+	pins := computeColumnPins(leaves)
+
+	var sb strings.Builder
+	args := make([]any, 0, 2+len(objectIDs)+5*len(leaves))
+	sb.WriteString("SELECT user_object_id, relation, COALESCE(condition_name, ''), condition_context\nFROM tuple\nWHERE store = ?")
+	args = append(args, storeID)
+	sb.WriteString("\n  AND object_type = ?")
+	args = append(args, subp.ObjectType)
+	sb.WriteString("\n  AND object_id IN (")
+	writeStringList(&sb, &args, objectIDs)
+	sb.WriteByte(')')
+	const indent = "\n  AND "
+	writeWhereColumn(&sb, &args, indent, "relation", pins.relations)
+	writeWhereColumn(&sb, &args, indent, "user_object_type", pins.types)
+	writeWhereColumn(&sb, &args, indent, "user_object_id", pins.ids)
+	writeWhereColumn(&sb, &args, indent, "user_relation", pins.userRels)
+	sb.WriteString("\n  AND (")
+	for i, l := range leaves {
+		if i > 0 {
+			sb.WriteString(" OR ")
+		}
+		writeConditionedTerm(&sb, &args, pins, l)
+	}
+	sb.WriteByte(')')
+	return sb.String(), args
 }
 
 // directLeaf is the (relation, subject columns, condition) a This/Computed node reads.
@@ -186,24 +224,68 @@ func collectDirectLeaves(subp ast.Subproblem, subjectID string) []directLeaf {
 	return leaves
 }
 
-func collectDirectRelations(subp ast.Subproblem) []string {
-	seen := make(map[string]struct{}, len(subp.Rewrite))
-	rels := make([]string, 0, len(subp.Rewrite))
-	for i := range subp.Rewrite {
-		rel, ok := directRelationOf(subp, &subp.Rewrite[i])
-		if !ok {
-			continue
-		}
-		if _, dup := seen[rel]; !dup {
-			seen[rel] = struct{}{}
-			rels = append(rels, rel)
-		}
+// columnPins holds the distinct subject-column values the direct leaves require. A column with a
+// single distinct value is "pinned": written once into the WHERE pre-filter and dropped from every
+// per-leaf predicate, where it would be redundant. A column with several values (e.g. user_object_id
+// when a wildcard leaf sits beside a concrete one) is kept in each per-leaf predicate so a row is
+// attributed to the correct leaf.
+type columnPins struct {
+	relations []string
+	types     []string
+	ids       []string
+	userRels  []string
+}
+
+func (p columnPins) pinRelation() bool { return len(p.relations) == 1 }
+func (p columnPins) pinType() bool     { return len(p.types) == 1 }
+func (p columnPins) pinID() bool       { return len(p.ids) == 1 }
+func (p columnPins) pinUserRel() bool  { return len(p.userRels) == 1 }
+
+func computeColumnPins(leaves []directLeaf) columnPins {
+	var p columnPins
+	seenRel := make(map[string]struct{}, len(leaves))
+	seenType := make(map[string]struct{}, len(leaves))
+	seenID := make(map[string]struct{}, len(leaves))
+	seenUserRel := make(map[string]struct{}, len(leaves))
+	for _, l := range leaves {
+		addDistinct(&p.relations, seenRel, l.relation)
+		addDistinct(&p.types, seenType, l.subjType)
+		addDistinct(&p.ids, seenID, l.subjID)
+		addDistinct(&p.userRels, seenUserRel, l.subjRel)
 	}
-	return rels
+	return p
+}
+
+func addDistinct(dst *[]string, seen map[string]struct{}, v string) {
+	if _, ok := seen[v]; ok {
+		return
+	}
+	seen[v] = struct{}{}
+	*dst = append(*dst, v)
+}
+
+// writeWhereColumn appends an equality (single value) or IN (multiple values) predicate for a
+// pinned subject column. An empty value set writes nothing.
+func writeWhereColumn(sb *strings.Builder, args *[]any, indent, col string, vals []string) {
+	switch len(vals) {
+	case 0:
+		return
+	case 1:
+		sb.WriteString(indent)
+		sb.WriteString(col)
+		sb.WriteString(" = ?")
+		*args = append(*args, vals[0])
+	default:
+		sb.WriteString(indent)
+		sb.WriteString(col)
+		sb.WriteString(" IN (")
+		writeStringList(sb, args, vals)
+		sb.WriteByte(')')
+	}
 }
 
 // writeHavingExpr compiles subp.Rewrite[idx] into a boolean SQL HAVING clause.
-func writeHavingExpr(sb *strings.Builder, args *[]any, subp ast.Subproblem, subjectID string, idx int32) error {
+func writeHavingExpr(sb *strings.Builder, args *[]any, subp ast.Subproblem, subjectID string, pins columnPins, idx int32) error {
 	if idx < 0 || int(idx) >= len(subp.Rewrite) {
 		return fmt.Errorf("rewrite index %d out of bounds", idx)
 	}
@@ -216,26 +298,25 @@ func writeHavingExpr(sb *strings.Builder, args *[]any, subp ast.Subproblem, subj
 	case ast.RewriteThis, ast.RewriteComputed:
 		rel, _ := directRelationOf(subp, node)
 		typ, id, subjRel := subjectCols(node, subjectID)
-		sb.WriteString("COUNT(*) FILTER (WHERE relation = ? AND user_object_type = ? AND user_object_id = ? AND user_relation = ?) > 0")
-		*args = append(*args, rel, typ, id, subjRel)
+		writeLeafFilter(sb, args, pins, rel, typ, id, subjRel)
 		return nil
 
 	case ast.RewriteUnion:
-		return writeJoinedChildren(sb, args, subp, subjectID, node.Children, " OR ")
+		return writeJoinedChildren(sb, args, subp, subjectID, pins, node.Children, " OR ")
 
 	case ast.RewriteIntersection:
-		return writeJoinedChildren(sb, args, subp, subjectID, node.Children, " AND ")
+		return writeJoinedChildren(sb, args, subp, subjectID, pins, node.Children, " AND ")
 
 	case ast.RewriteExclusion:
 		if len(node.Children) != 2 {
 			return fmt.Errorf("exclusion requires exactly 2 children, got %d", len(node.Children))
 		}
 		sb.WriteByte('(')
-		if err := writeHavingExpr(sb, args, subp, subjectID, node.Children[0]); err != nil {
+		if err := writeHavingExpr(sb, args, subp, subjectID, pins, node.Children[0]); err != nil {
 			return err
 		}
 		sb.WriteString(" AND NOT ")
-		if err := writeHavingExpr(sb, args, subp, subjectID, node.Children[1]); err != nil {
+		if err := writeHavingExpr(sb, args, subp, subjectID, pins, node.Children[1]); err != nil {
 			return err
 		}
 		sb.WriteByte(')')
@@ -246,7 +327,79 @@ func writeHavingExpr(sb *strings.Builder, args *[]any, subp ast.Subproblem, subj
 	}
 }
 
-func writeJoinedChildren(sb *strings.Builder, args *[]any, subp ast.Subproblem, subjectID string, children []int32, sep string) error {
+// writeLeafFilter emits the per-leaf COUNT(*) FILTER for a This/Computed node, listing only the
+// subject columns that vary across leaves. Pinned columns are enforced by the WHERE pre-filter, so
+// when every column is pinned the FILTER collapses to a plain COUNT(*) > 0.
+func writeLeafFilter(sb *strings.Builder, args *[]any, pins columnPins, rel, typ, id, subjRel string) {
+	n := 0
+	emit := func(col, val string) {
+		if n == 0 {
+			sb.WriteString("COUNT(*) FILTER (WHERE ")
+		} else {
+			sb.WriteString(" AND ")
+		}
+		sb.WriteString(col)
+		sb.WriteString(" = ?")
+		*args = append(*args, val)
+		n++
+	}
+	if !pins.pinRelation() {
+		emit("relation", rel)
+	}
+	if !pins.pinType() {
+		emit("user_object_type", typ)
+	}
+	if !pins.pinID() {
+		emit("user_object_id", id)
+	}
+	if !pins.pinUserRel() {
+		emit("user_relation", subjRel)
+	}
+	if n == 0 {
+		sb.WriteString("COUNT(*) > 0")
+		return
+	}
+	sb.WriteString(") > 0")
+}
+
+// writeConditionedTerm emits one OR term of the conditioned gather query: the leaf's varying subject
+// columns (pinned columns are hoisted into the WHERE pre-filter) followed by its condition predicate.
+func writeConditionedTerm(sb *strings.Builder, args *[]any, pins columnPins, l directLeaf) {
+	sb.WriteByte('(')
+	n := 0
+	emit := func(col, val string) {
+		if n > 0 {
+			sb.WriteString(" AND ")
+		}
+		sb.WriteString(col)
+		sb.WriteString(" = ?")
+		*args = append(*args, val)
+		n++
+	}
+	if !pins.pinRelation() {
+		emit("relation", l.relation)
+	}
+	if !pins.pinType() {
+		emit("user_object_type", l.subjType)
+	}
+	if !pins.pinID() {
+		emit("user_object_id", l.subjID)
+	}
+	if !pins.pinUserRel() {
+		emit("user_relation", l.subjRel)
+	}
+	if n > 0 {
+		sb.WriteString(" AND ")
+	}
+	if l.condition == "" {
+		sb.WriteString("(condition_name IS NULL OR condition_name = ''))")
+		return
+	}
+	sb.WriteString("condition_name = ?)")
+	*args = append(*args, l.condition)
+}
+
+func writeJoinedChildren(sb *strings.Builder, args *[]any, subp ast.Subproblem, subjectID string, pins columnPins, children []int32, sep string) error {
 	if len(children) == 0 {
 		return fmt.Errorf("set operator requires at least 1 child")
 	}
@@ -255,7 +408,7 @@ func writeJoinedChildren(sb *strings.Builder, args *[]any, subp ast.Subproblem, 
 		if i > 0 {
 			sb.WriteString(sep)
 		}
-		if err := writeHavingExpr(sb, args, subp, subjectID, childIdx); err != nil {
+		if err := writeHavingExpr(sb, args, subp, subjectID, pins, childIdx); err != nil {
 			return err
 		}
 	}
