@@ -7,6 +7,7 @@ BINARY_NAME = openfga
 BUILD_DIR ?= $(CURDIR)/dist
 GO_BIN ?= $(shell go env GOPATH)/bin
 GO_PACKAGES := $(shell go list ./... | grep -vE "vendor")
+MOCKGEN_VERSION = $(shell go list -m -f '{{.Version}}' go.uber.org/mock)
 
 DATASTORE ?= "in-memory"
 
@@ -43,18 +44,16 @@ $(GO_BIN)/golangci-lint:
 	${call print, "Installing golangci-lint within ${GO_BIN}"}
 	@go install -v github.com/golangci/golangci-lint/v2/cmd/golangci-lint@25c5369a93aacb8cccea0d46e1569ca4a194564d
 
-$(GO_BIN)/mockgen:
-	${call print, "Installing mockgen within ${GO_BIN}"}
-	@go install -v go.uber.org/mock/mockgen@latest
-
 $(GO_BIN)/CompileDaemon:
 	${call print, "Installing CompileDaemon within ${GO_BIN}"}
 	@go install -v github.com/githubnemo/CompileDaemon@latest
 
 $(GO_BIN)/openfga: install
 
-generate-mocks: $(GO_BIN)/mockgen ## Generate mock stubs
+# Install the pinned version every time so a stale mockgen binary isn't reused.
+generate-mocks: ## Generate mock stubs
 	${call print, "Generating mock stubs"}
+	@go install -v go.uber.org/mock/mockgen@$(MOCKGEN_VERSION)
 	@go generate ./...
 
 #-----------------------------------------------------------------------------------------------------------------------
