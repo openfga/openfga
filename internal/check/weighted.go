@@ -66,7 +66,7 @@ type leaf struct {
 }
 
 // rwNode is the intermediate rewrite tree the first pass builds for leaves that need a read.
-// flatten turns it into a Subproblem's arena-allocated []ast.RewriteNode (root at index 0).
+// Then flatten turns it into a Subproblem's arena-allocated []ast.RewriteNode (root at index 0).
 type rwNode struct {
 	kind     ast.RewriteKind
 	relation string

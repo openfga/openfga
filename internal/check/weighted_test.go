@@ -56,10 +56,11 @@ func (f *fakeResolver) Solve(_ context.Context, _ string, sub ast.Subproblem, su
 	return f.allowed, f.rows, f.err
 }
 
-// runWeight1 resolves object#relation@user against r, forwarding the entry node's weight-1 edges as
-// a union (the common entry shape).
-func runWeight1(t *testing.T, g *modelgraph.AuthorizationModelGraph, r adapter.Solver, object, relation, user string, ctxTuples ...*openfgav1.TupleKey) (bool, error) {
+// runWeight1 resolves document:1#viewer@user:alice against r, forwarding the entry node's weight-1
+// edges as a union (the common entry shape).
+func runWeight1(t *testing.T, g *modelgraph.AuthorizationModelGraph, r adapter.Solver, ctxTuples ...*openfgav1.TupleKey) (bool, error) {
 	t.Helper()
+	const object, relation, user = "document:1", "viewer", "user:alice"
 	req, err := NewRequest(RequestParams{
 		StoreID:          "store1",
 		Model:            g,
@@ -96,7 +97,7 @@ func TestWeightedWeight1_UnconditionedReturnsResolverResult(t *testing.T) {
 
 	t.Run("granted", func(t *testing.T) {
 		f := &fakeResolver{allowed: true}
-		allowed, err := runWeight1(t, g, f, "document:1", "viewer", "user:alice")
+		allowed, err := runWeight1(t, g, f)
 		require.NoError(t, err)
 		require.True(t, allowed)
 		require.Equal(t, 1, f.calls)
@@ -105,7 +106,7 @@ func TestWeightedWeight1_UnconditionedReturnsResolverResult(t *testing.T) {
 	})
 	t.Run("denied", func(t *testing.T) {
 		f := &fakeResolver{allowed: false}
-		allowed, err := runWeight1(t, g, f, "document:1", "viewer", "user:alice")
+		allowed, err := runWeight1(t, g, f)
 		require.NoError(t, err)
 		require.False(t, allowed)
 	})
@@ -124,7 +125,7 @@ func TestWeightedWeight1_ContextualShortCircuitSkipsResolve(t *testing.T) {
 
 	f := &fakeResolver{}
 	ct := tuple.NewTupleKey("document:1", "viewer", "user:alice")
-	allowed, err := runWeight1(t, g, f, "document:1", "viewer", "user:alice", ct)
+	allowed, err := runWeight1(t, g, f, ct)
 	require.NoError(t, err)
 	require.True(t, allowed)
 	require.Zero(t, f.calls, "resolver must not be called when a contextual tuple decides the check")
@@ -142,7 +143,7 @@ func TestWeightedWeight1_SubproblemWildcardEncoding(t *testing.T) {
 				define viewer: [user, user:*]`)
 
 	f := &fakeResolver{allowed: true}
-	_, err := runWeight1(t, g, f, "document:1", "viewer", "user:alice")
+	_, err := runWeight1(t, g, f)
 	require.NoError(t, err)
 	require.Equal(t, 1, f.calls)
 
@@ -167,7 +168,7 @@ func TestWeightedWeight1_SubproblemConditionPerLeaf(t *testing.T) {
 		condition cond(x: int) { x > 0 }`)
 
 	f := &fakeResolver{} // no rows -> conditioned re-walk finds nothing -> denied
-	allowed, err := runWeight1(t, g, f, "document:1", "viewer", "user:alice")
+	allowed, err := runWeight1(t, g, f)
 	require.NoError(t, err)
 	require.False(t, allowed)
 	require.Equal(t, 1, f.calls)
@@ -189,7 +190,7 @@ func TestWeightedWeight1_ResolverErrorPropagates(t *testing.T) {
 
 	boom := errors.New("boom")
 	f := &fakeResolver{err: boom}
-	_, err := runWeight1(t, g, f, "document:1", "viewer", "user:alice")
+	_, err := runWeight1(t, g, f)
 	require.ErrorIs(t, err, boom)
 }
 
