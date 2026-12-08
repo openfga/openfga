@@ -34,18 +34,18 @@ func NewAdapter(db DBTX) *Adapter {
 func (a *Adapter) Solve(
 	ctx context.Context,
 	storeID string,
-	sub ast.Subproblem,
+	subp ast.Subproblem,
 	subjectID string,
 	objectIDs ...string,
 ) (bool, []adapter.TupleRow, error) {
-	if len(objectIDs) == 0 || len(sub.Rewrite) == 0 {
+	if len(objectIDs) == 0 || len(subp.Rewrite) == 0 {
 		return false, nil, nil
 	}
 
-	if sub.HasConditions {
-		return a.resolveConditionedDirect(ctx, storeID, sub, subjectID, objectIDs)
+	if subp.HasConditions {
+		return a.resolveConditionedDirect(ctx, storeID, subp, subjectID, objectIDs)
 	}
-	return a.resolveUnconditionalDirect(ctx, storeID, sub, subjectID, objectIDs)
+	return a.resolveUnconditionalDirect(ctx, storeID, subp, subjectID, objectIDs)
 }
 
 // unconditionalPrefix is the static head of the single-scan aggregate query.
@@ -68,24 +68,24 @@ const unconditionalPrefix = `SELECT EXISTS (
 func (a *Adapter) resolveUnconditionalDirect(
 	ctx context.Context,
 	storeID string,
-	sub ast.Subproblem,
+	subp ast.Subproblem,
 	subjectID string,
 	objectIDs []string,
 ) (bool, []adapter.TupleRow, error) {
-	rels, users := collectDirectFilters(sub, subjectID)
-	args := make([]any, 0, 5+2*len(sub.Rewrite))
+	rels, users := collectDirectFilters(subp, subjectID)
+	args := make([]any, 0, 5+2*len(subp.Rewrite))
 	args = append(
 		args,
-		storeID,        // $1
-		sub.ObjectType, // $2
-		objectIDs,      // $3
-		rels,           // $4
-		users,          // $5
+		storeID,         // $1
+		subp.ObjectType, // $2
+		objectIDs,       // $3
+		rels,            // $4
+		users,           // $5
 	)
 
 	var sb strings.Builder
 	sb.WriteString(unconditionalPrefix)
-	if err := writeHavingExpr(&sb, &args, sub, subjectID, 0); err != nil {
+	if err := writeHavingExpr(&sb, &args, subp, subjectID, 0); err != nil {
 		return false, nil, err
 	}
 	sb.WriteString("\n)")
@@ -113,11 +113,11 @@ WHERE t.store = $1
 func (a *Adapter) resolveConditionedDirect(
 	ctx context.Context,
 	storeID string,
-	sub ast.Subproblem,
+	subp ast.Subproblem,
 	subjectID string,
 	objectIDs []string,
 ) (bool, []adapter.TupleRow, error) {
-	query, args := buildConditionedQuery(storeID, sub, subjectID, objectIDs)
+	query, args := buildConditionedQuery(storeID, subp, subjectID, objectIDs)
 	if query == "" {
 		return false, nil, nil
 	}
@@ -156,10 +156,10 @@ func (a *Adapter) resolveConditionedDirect(
 
 // directRelation returns the tuple relation a This or Computed node matches on,
 // and whether node is such a direct leaf.
-func directRelation(sub ast.Subproblem, node *ast.RewriteNode) (string, bool) {
+func directRelation(subp ast.Subproblem, node *ast.RewriteNode) (string, bool) {
 	switch node.Kind {
 	case ast.RewriteThis:
-		return sub.ObjectRelation, true
+		return subp.ObjectRelation, true
 	case ast.RewriteComputed:
 		return node.Relation, true
 	default:
@@ -191,14 +191,14 @@ type directLeaf struct {
 
 // buildConditionedQuery renders the row-gathering query and its positional
 // args. It returns ("", nil) when the Subproblem has no direct leaves.
-func buildConditionedQuery(storeID string, sub ast.Subproblem, subjectID string, objectIDs []string) (string, []any) {
-	leaves := collectDirectLeaves(sub, subjectID)
+func buildConditionedQuery(storeID string, subp ast.Subproblem, subjectID string, objectIDs []string) (string, []any) {
+	leaves := collectDirectLeaves(subp, subjectID)
 	if len(leaves) == 0 {
 		return "", nil
 	}
 
 	args := make([]any, 0, 3+3*len(leaves))
-	args = append(args, storeID, sub.ObjectType, objectIDs) // $1, $2, $3
+	args = append(args, storeID, subp.ObjectType, objectIDs) // $1, $2, $3
 
 	var sb strings.Builder
 	sb.WriteString(conditionedPrefix)
@@ -229,12 +229,12 @@ func buildConditionedQuery(storeID string, sub ast.Subproblem, subjectID string,
 
 // collectDirectLeaves gathers the distinct direct leaves for the conditioned
 // path's per-leaf WHERE clauses.
-func collectDirectLeaves(sub ast.Subproblem, subjectID string) []directLeaf {
-	seen := make(map[directLeaf]struct{}, len(sub.Rewrite))
-	leaves := make([]directLeaf, 0, len(sub.Rewrite))
-	for i := range sub.Rewrite {
-		n := &sub.Rewrite[i]
-		rel, ok := directRelation(sub, n)
+func collectDirectLeaves(subp ast.Subproblem, subjectID string) []directLeaf {
+	seen := make(map[directLeaf]struct{}, len(subp.Rewrite))
+	leaves := make([]directLeaf, 0, len(subp.Rewrite))
+	for i := range subp.Rewrite {
+		n := &subp.Rewrite[i]
+		rel, ok := directRelation(subp, n)
 		if !ok {
 			continue
 		}
@@ -250,13 +250,13 @@ func collectDirectLeaves(sub ast.Subproblem, subjectID string) []directLeaf {
 
 // collectDirectFilters gathers the distinct relation and _user values across
 // every direct leaf, for the WHERE clause's ANY() pre-filters.
-func collectDirectFilters(sub ast.Subproblem, subjectID string) (rels, users []string) {
-	seenRel := make(map[string]struct{}, len(sub.Rewrite))
-	seenUser := make(map[string]struct{}, len(sub.Rewrite))
+func collectDirectFilters(subp ast.Subproblem, subjectID string) (rels, users []string) {
+	seenRel := make(map[string]struct{}, len(subp.Rewrite))
+	seenUser := make(map[string]struct{}, len(subp.Rewrite))
 
-	for i := range sub.Rewrite {
-		n := &sub.Rewrite[i]
-		rel, ok := directRelation(sub, n)
+	for i := range subp.Rewrite {
+		n := &subp.Rewrite[i]
+		rel, ok := directRelation(subp, n)
 		if !ok {
 			continue
 		}
@@ -273,26 +273,26 @@ func collectDirectFilters(sub ast.Subproblem, subjectID string) (rels, users []s
 	return rels, users
 }
 
-// writeHavingExpr compiles sub.Rewrite[idx] into a boolean SQL HAVING clause.
+// writeHavingExpr compiles subp.Rewrite[idx] into a boolean SQL HAVING clause.
 func writeHavingExpr(
 	sb *strings.Builder,
 	args *[]any,
-	sub ast.Subproblem,
+	subp ast.Subproblem,
 	subjectID string,
 	idx int32,
 ) error {
-	if idx < 0 || int(idx) >= len(sub.Rewrite) {
+	if idx < 0 || int(idx) >= len(subp.Rewrite) {
 		return fmt.Errorf("rewrite index %d out of bounds", idx)
 	}
 
-	node := &sub.Rewrite[idx]
+	node := &subp.Rewrite[idx]
 	switch node.Kind {
 	case ast.RewriteConstTrue:
 		sb.WriteString("TRUE")
 		return nil
 
 	case ast.RewriteThis, ast.RewriteComputed:
-		rel, _ := directRelation(sub, node)
+		rel, _ := directRelation(subp, node)
 		*args = append(*args, rel)
 		relPos := strconv.Itoa(len(*args))
 		*args = append(*args, subjectValue(node, subjectID))
@@ -305,21 +305,21 @@ func writeHavingExpr(
 		return nil
 
 	case ast.RewriteUnion:
-		return writeJoinedChildren(sb, args, sub, subjectID, node.Children, " OR ")
+		return writeJoinedChildren(sb, args, subp, subjectID, node.Children, " OR ")
 
 	case ast.RewriteIntersection:
-		return writeJoinedChildren(sb, args, sub, subjectID, node.Children, " AND ")
+		return writeJoinedChildren(sb, args, subp, subjectID, node.Children, " AND ")
 
 	case ast.RewriteExclusion:
 		if len(node.Children) != 2 {
 			return fmt.Errorf("exclusion requires exactly 2 children, got %d", len(node.Children))
 		}
 		sb.WriteByte('(')
-		if err := writeHavingExpr(sb, args, sub, subjectID, node.Children[0]); err != nil {
+		if err := writeHavingExpr(sb, args, subp, subjectID, node.Children[0]); err != nil {
 			return err
 		}
 		sb.WriteString(" AND NOT ")
-		if err := writeHavingExpr(sb, args, sub, subjectID, node.Children[1]); err != nil {
+		if err := writeHavingExpr(sb, args, subp, subjectID, node.Children[1]); err != nil {
 			return err
 		}
 		sb.WriteByte(')')
@@ -333,7 +333,7 @@ func writeHavingExpr(
 func writeJoinedChildren(
 	sb *strings.Builder,
 	args *[]any,
-	sub ast.Subproblem,
+	subp ast.Subproblem,
 	subjectID string,
 	children []int32,
 	sep string,
@@ -346,7 +346,7 @@ func writeJoinedChildren(
 		if i > 0 {
 			sb.WriteString(sep)
 		}
-		if err := writeHavingExpr(sb, args, sub, subjectID, childIdx); err != nil {
+		if err := writeHavingExpr(sb, args, subp, subjectID, childIdx); err != nil {
 			return err
 		}
 	}

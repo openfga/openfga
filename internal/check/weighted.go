@@ -140,7 +140,7 @@ func (s *WeightedStrategy) weight1(ctx context.Context, req *Request, resolver a
 	default: // branchNeedsQuery: a database read is required.
 	}
 
-	sub := ast.Subproblem{
+	subp := ast.Subproblem{
 		ObjectType:     w.objectType,
 		ObjectRelation: req.GetTupleKey().GetRelation(),
 		Rewrite:        flatten(res.node),
@@ -150,7 +150,7 @@ func (s *WeightedStrategy) weight1(ctx context.Context, req *Request, resolver a
 		Weight:        1,
 		HasConditions: w.conditioned,
 	}
-	allowed, rows, err := resolver.Solve(ctx, req.GetStoreID(), sub, w.subjID, w.objectID)
+	allowed, rows, err := resolver.Solve(ctx, req.GetStoreID(), subp, w.subjID, w.objectID)
 	if err != nil {
 		return nil, err
 	}

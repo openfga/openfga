@@ -18,7 +18,7 @@ type Solver interface {
 	Solve(
 		ctx context.Context,
 		storeID string,
-		sub ast.Subproblem,
+		subp ast.Subproblem,
 		subjectID string,
 		objectIDs ...string,
 	) (bool, []TupleRow, error)

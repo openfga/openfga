@@ -79,13 +79,13 @@ type boundedResolver struct {
 
 // Resolve holds a concurrency slot for the duration of the synchronous resolve, releasing it
 // before returning. Bounding caps concurrent datastore queries, not the number of rows returned.
-func (r *boundedResolver) Solve(ctx context.Context, storeID string, sub ast.Subproblem, subjectID string, objectIDs ...string) (bool, []adapter.TupleRow, error) {
+func (r *boundedResolver) Solve(ctx context.Context, storeID string, subp ast.Subproblem, subjectID string, objectIDs ...string) (bool, []adapter.TupleRow, error) {
 	if err := r.bound(ctx, "Resolver"); err != nil {
 		return false, nil, err
 	}
 	defer r.done()
 
-	allowed, rows, err := r.Solver.Solve(ctx, storeID, sub, subjectID, objectIDs...)
+	allowed, rows, err := r.Solver.Solve(ctx, storeID, subp, subjectID, objectIDs...)
 	r.countItems.Add(uint64(len(rows)))
 	return allowed, rows, err
 }
