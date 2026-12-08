@@ -24,6 +24,7 @@ import (
 	"github.com/openfga/openfga/internal/modelgraph"
 	"github.com/openfga/openfga/internal/planner"
 	"github.com/openfga/openfga/pkg/storage"
+	"github.com/openfga/openfga/pkg/storage/adapter"
 	"github.com/openfga/openfga/pkg/storage/cache/keys"
 	"github.com/openfga/openfga/pkg/storage/memory"
 	"github.com/openfga/openfga/pkg/testutils"
@@ -36,6 +37,16 @@ var testKey = func() keys.Key {
 	return b.Key()
 }()
 
+// solverDatastore reports a non-nil Solver so weight-1 grouping is enabled (see canGroupWeightOne),
+// delegating every other call to the wrapped datastore.
+type solverDatastore struct {
+	storage.RelationshipTupleReader
+}
+
+func (solverDatastore) Resolver(openfgav1.ConsistencyPreference) adapter.Solver {
+	return &fakeResolver{}
+}
+
 func TestResolveUnion(t *testing.T) {
 	t.Run("cache_hit_on_union", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
@@ -43,7 +54,7 @@ func TestResolveUnion(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(&fakeResolver{}).AnyTimes()
 		mockCache := mocks.NewMockInMemoryCache[any](ctrl)
 
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -60,11 +71,13 @@ func TestResolveUnion(t *testing.T) {
 		require.NoError(t, err)
 
 		resolver := New(Config{
-			Model:                     mg,
-			Datastore:                 mockDatastore,
-			Cache:                     mockCache,
-			ConcurrencyLimit:          10,
-			LastCacheInvalidationTime: time.Now().Add(-time.Hour),
+			Model:                        mg,
+			Datastore:                    mockDatastore,
+			Cache:                        mockCache,
+			ConcurrencyLimit:             10,
+			LastCacheInvalidationTime:    time.Now().Add(-time.Hour),
+			Planner:                      planner.NewHardcodedPlanner(DefaultStrategyName),
+			WeightedOptimizationsEnabled: true,
 		})
 
 		req, err := NewRequest(RequestParams{
@@ -95,7 +108,7 @@ func TestResolveUnion(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(&fakeResolver{}).AnyTimes()
 		mockCache := mocks.NewMockInMemoryCache[any](ctrl)
 
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -182,11 +195,13 @@ func TestResolveUnion(t *testing.T) {
 		mockCache.EXPECT().Set(NodeCacheKey(req, node), gomock.Any(), gomock.Any()).Times(1)
 
 		resolver := New(Config{
-			Model:                     mg,
-			Datastore:                 mockDatastore,
-			Cache:                     mockCache,
-			ConcurrencyLimit:          10,
-			LastCacheInvalidationTime: time.Now().Add(-time.Hour),
+			Model:                        mg,
+			Datastore:                    mockDatastore,
+			Cache:                        mockCache,
+			ConcurrencyLimit:             10,
+			LastCacheInvalidationTime:    time.Now().Add(-time.Hour),
+			Planner:                      planner.NewHardcodedPlanner(DefaultStrategyName),
+			WeightedOptimizationsEnabled: true,
 		})
 
 		defaultStrategy := NewDefault(mg, resolver, 10)
@@ -210,7 +225,7 @@ func TestResolveUnion(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(&fakeResolver{}).AnyTimes()
 		mockCache := mocks.NewMockInMemoryCache[any](ctrl)
 
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -256,11 +271,13 @@ func TestResolveUnion(t *testing.T) {
 		mockCache.EXPECT().Set(NodeCacheKey(req, node), gomock.Any(), gomock.Any()).Times(1)
 
 		resolver := New(Config{
-			Model:                     mg,
-			Datastore:                 mockDatastore,
-			Cache:                     mockCache,
-			ConcurrencyLimit:          10,
-			LastCacheInvalidationTime: time.Now().Add(-time.Hour),
+			Model:                        mg,
+			Datastore:                    mockDatastore,
+			Cache:                        mockCache,
+			ConcurrencyLimit:             10,
+			LastCacheInvalidationTime:    time.Now().Add(-time.Hour),
+			Planner:                      planner.NewHardcodedPlanner(DefaultStrategyName),
+			WeightedOptimizationsEnabled: true,
 		})
 
 		res, err := resolver.ResolveUnion(context.Background(), req, node, nil)
@@ -421,7 +438,7 @@ func TestGatherLogicalEdges(t *testing.T) {
 			mg, err := modelgraph.New(testutils.MustTransformDSLToProtoWithID(tt.model))
 			require.NoError(t, err)
 
-			resolver := New(Config{Model: mg})
+			resolver := New(Config{Model: mg, Datastore: solverDatastore{}, WeightedOptimizationsEnabled: true})
 
 			req, err := NewRequest(RequestParams{
 				StoreID:  ulid.Make().String(),
@@ -490,7 +507,7 @@ func TestGatherLogicalEdges(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, edges, 3)
 
-		resolver := New(Config{Model: mg})
+		resolver := New(Config{Model: mg, Datastore: solverDatastore{}, WeightedOptimizationsEnabled: true})
 		req, err := NewRequest(RequestParams{
 			StoreID:  ulid.Make().String(),
 			Model:    mg,
@@ -528,7 +545,7 @@ func TestGatherLogicalEdges(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, edges, 2)
 
-		resolver := New(Config{Model: mg})
+		resolver := New(Config{Model: mg, Datastore: solverDatastore{}, WeightedOptimizationsEnabled: true})
 		req, err := NewRequest(RequestParams{
 			StoreID:  ulid.Make().String(),
 			Model:    mg,
@@ -579,7 +596,7 @@ func TestGatherLogicalEdges(t *testing.T) {
 				mg, err := modelgraph.New(testutils.MustTransformDSLToProtoWithID(model))
 				require.NoError(t, err)
 
-				resolver := New(Config{Model: mg})
+				resolver := New(Config{Model: mg, Datastore: solverDatastore{}, WeightedOptimizationsEnabled: true})
 
 				req, err := NewRequest(RequestParams{
 					StoreID:  ulid.Make().String(),
@@ -782,7 +799,7 @@ func TestResolveUnionEdges(t *testing.T) {
 
 		storeID := ulid.Make().String()
 		mockDatastore := mocks.NewMockRelationshipTupleReader(ctrl)
-		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(nil).AnyTimes()
+		mockDatastore.EXPECT().Resolver(gomock.Any()).Return(&fakeResolver{}).AnyTimes()
 		mockCache := mocks.NewMockInMemoryCache[any](ctrl)
 
 		model := testutils.MustTransformDSLToProtoWithID(`
@@ -826,10 +843,12 @@ func TestResolveUnionEdges(t *testing.T) {
 			}).MaxTimes(2)
 
 		resolver := New(Config{
-			Model:            mg,
-			Datastore:        mockDatastore,
-			Cache:            mockCache,
-			ConcurrencyLimit: 10,
+			Model:                        mg,
+			Datastore:                    mockDatastore,
+			Cache:                        mockCache,
+			Planner:                      planner.NewHardcodedPlanner(DefaultStrategyName),
+			ConcurrencyLimit:             10,
+			WeightedOptimizationsEnabled: true,
 		})
 
 		logicalEdges := resolver.GatherLogicalEdges(context.Background(), req, node, authzGraph.UnionOperator, edges)
@@ -1756,11 +1775,12 @@ func TestResolveIntersection(t *testing.T) {
 				require.NoError(t, ds.Write(context.Background(), storeID, nil, tt.tuples))
 
 				resolver := New(Config{
-					Model:            mg,
-					Datastore:        ds,
-					Cache:            storage.NewNoopCache(),
-					Planner:          planner.New(&planner.Config{}),
-					ConcurrencyLimit: 10,
+					Model:                        mg,
+					Datastore:                    solverDatastore{ds},
+					Cache:                        storage.NewNoopCache(),
+					Planner:                      planner.NewHardcodedPlanner(DefaultStrategyName),
+					ConcurrencyLimit:             10,
+					WeightedOptimizationsEnabled: true,
 				})
 
 				req, err := NewRequest(RequestParams{
@@ -2434,11 +2454,13 @@ func TestResolveExclusion(t *testing.T) {
 					Return(tt.res, tt.err).Times(1)
 
 				resolver := New(Config{
-					Model:            mg,
-					Datastore:        mocks.NewMockRelationshipTupleReader(ctrl),
-					Cache:            storage.NewNoopCache(),
-					ConcurrencyLimit: 10,
-					GroupStrategies:  map[string]GroupStrategy{DefaultStrategyName: mockGroupStrategy},
+					Model:                        mg,
+					Datastore:                    solverDatastore{mocks.NewMockRelationshipTupleReader(ctrl)},
+					Cache:                        storage.NewNoopCache(),
+					Planner:                      planner.NewHardcodedPlanner(DefaultStrategyName),
+					ConcurrencyLimit:             10,
+					GroupStrategies:              map[string]GroupStrategy{DefaultStrategyName: mockGroupStrategy},
+					WeightedOptimizationsEnabled: true,
 				})
 
 				req, err := NewRequest(RequestParams{
@@ -7993,11 +8015,12 @@ func TestCheck_WeightOneGroupsHandedToStrategy(t *testing.T) {
 			mockPlanner.EXPECT().GetPlanSelector(gomock.Any()).Return(selector).AnyTimes()
 
 			resolver := New(Config{
-				Model:            mg,
-				Datastore:        ds,
-				Cache:            storage.NewNoopCache(),
-				Planner:          mockPlanner,
-				ConcurrencyLimit: 10,
+				Model:                        mg,
+				Datastore:                    solverDatastore{ds},
+				Cache:                        storage.NewNoopCache(),
+				Planner:                      mockPlanner,
+				ConcurrencyLimit:             10,
+				WeightedOptimizationsEnabled: true,
 			})
 			spy := &spyGroupStrategy{inner: resolver.groupStrategies[DefaultStrategyName]}
 			resolver.groupStrategies = map[string]GroupStrategy{DefaultStrategyName: spy}
