@@ -761,6 +761,34 @@ func TestWeightedWeight1Integration_ContextualShortCircuit(t *testing.T) {
 	require.True(t, e.run(t, g, nil, "document:1", "viewer", "user:alice", nil, ct))
 }
 
+// TestWeightedWeight1Integration_ContextualExclusionBase pins that a contextual tuple deciding an
+// exclusion's base still grants when the subtract needs a read and no stored tuple matches it.
+func TestWeightedWeight1Integration_ContextualExclusionBase(t *testing.T) {
+	e := setupSQLiteEnv(t)
+	g := mustGraph(t, `
+		model
+			schema 1.1
+		type user
+		type document
+			relations
+				define banned: [user]
+				define viewer: [user] but not banned`)
+
+	ct := tuple.NewTupleKey("document:1", "viewer", "user:alice")
+
+	t.Run("granted_contextual_base_only", func(t *testing.T) {
+		require.True(t, e.run(t, g, nil, "document:1", "viewer", "user:alice", nil, ct))
+	})
+	t.Run("granted_contextual_base_also_stored", func(t *testing.T) {
+		tuples := []*openfgav1.TupleKey{tuple.NewTupleKey("document:1", "viewer", "user:alice")}
+		require.True(t, e.run(t, g, tuples, "document:1", "viewer", "user:alice", nil, ct))
+	})
+	t.Run("denied_stored_subtract", func(t *testing.T) {
+		tuples := []*openfgav1.TupleKey{tuple.NewTupleKey("document:1", "banned", "user:alice")}
+		require.False(t, e.run(t, g, tuples, "document:1", "viewer", "user:alice", nil, ct))
+	})
+}
+
 // =============================================================================
 // Resolver integration tests: ResolveCheck against a real sqlite datastore with WeightedStrategy
 // forced for every GroupEdge, cross-checked against DefaultStrategy. These verify that the
