@@ -19,6 +19,7 @@ import (
 
 	"github.com/openfga/openfga/internal/mocks"
 	"github.com/openfga/openfga/pkg/storage"
+	"github.com/openfga/openfga/pkg/storage/cache/keys"
 	"github.com/openfga/openfga/pkg/typesystem"
 )
 
@@ -150,6 +151,24 @@ func newLatestTestBackend(t *testing.T, ttl time.Duration) (*mocks.MockOpenFGADa
 	inner.EXPECT().Close().Times(1)
 	t.Cleanup(backend.Close)
 	return inner, backend
+}
+
+// missHookCache blocks the first miss on key until release is closed, to hold a caller between its cache check and the lookup.
+type missHookCache struct {
+	storage.InMemoryCache[*cachedAuthorizationModel]
+	key              keys.Key
+	blocked          atomic.Bool
+	reached, release chan struct{}
+}
+
+func (h *missHookCache) Get(k keys.Key) *cachedAuthorizationModel {
+	v := h.InMemoryCache.Get(k)
+	// CompareAndSwap, not sync.Once: Once would also block the later caller until release.
+	if k == h.key && v == nil && h.blocked.CompareAndSwap(false, true) {
+		close(h.reached)
+		<-h.release
+	}
+	return v
 }
 
 func TestFindLatestAuthorizationModelWithLatestModelTTL(t *testing.T) {
@@ -362,6 +381,88 @@ func TestFindLatestAuthorizationModelWithLatestModelTTL(t *testing.T) {
 			<-done
 			t.Fatal("lookup after write joined the blocked pre-write lookup")
 		}
+	})
+
+	t.Run("miss_that_lost_the_race_reuses_cached_latest_model", func(t *testing.T) {
+		storeID := ulid.Make().String()
+		m1 := newLatestTestModel()
+		inner, backend := newLatestTestBackend(t, time.Minute)
+		var calls atomic.Int32
+		inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).AnyTimes().DoAndReturn(
+			func(context.Context, string) (*openfgav1.AuthorizationModel, error) {
+				calls.Add(1)
+				return m1, nil
+			})
+		hook := &missHookCache{
+			InMemoryCache: backend.cache,
+			key:           LatestModelCacheKey(storeID),
+			reached:       make(chan struct{}),
+			release:       make(chan struct{}),
+		}
+		backend.cache = hook
+
+		// B observes a miss, then stalls until A's lookup has finished and filled the cache.
+		done := make(chan error, 1)
+		go func() {
+			_, err := backend.FindLatestAuthorizationModel(ctx, storeID)
+			done <- err
+		}()
+		<-hook.reached
+		_, err := backend.FindLatestAuthorizationModel(ctx, storeID)
+		require.NoError(t, err)
+		close(hook.release)
+		require.NoError(t, <-done)
+
+		require.Equal(t, int32(1), calls.Load())
+	})
+
+	t.Run("write_to_another_store_does_not_suppress_caching", func(t *testing.T) {
+		storeA, storeB := ulid.Make().String(), ulid.Make().String()
+		m1, mB := newLatestTestModel(), newLatestTestModel()
+		inner, backend := newLatestTestBackend(t, time.Minute)
+		for i := 0; backend.shardFor(storeA) == backend.shardFor(storeB); i++ {
+			require.Less(t, i, 1000, "could not find two stores in different shards")
+			storeB = ulid.Make().String()
+		}
+		started, release := make(chan struct{}), make(chan struct{})
+		inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeA).Times(1).DoAndReturn(
+			func(context.Context, string) (*openfgav1.AuthorizationModel, error) {
+				close(started)
+				<-release
+				return m1, nil
+			})
+		inner.EXPECT().WriteAuthorizationModel(gomock.Any(), storeB, mB).Return(nil)
+
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := backend.FindLatestAuthorizationModel(ctx, storeA)
+			assert.NoError(t, err)
+		}()
+		<-started
+		require.NoError(t, backend.WriteAuthorizationModel(ctx, storeB, mB))
+		close(release)
+		wg.Wait()
+
+		// store A's lookup must still have been cached: a second call makes no inner call
+		got, err := backend.FindLatestAuthorizationModel(ctx, storeA)
+		require.NoError(t, err)
+		require.Equal(t, m1.GetId(), got.GetId())
+	})
+
+	t.Run("zero_type_model_is_not_cached", func(t *testing.T) {
+		storeID := ulid.Make().String()
+		empty := &openfgav1.AuthorizationModel{Id: ulid.Make().String(), SchemaVersion: typesystem.SchemaVersion1_1}
+		inner, backend := newLatestTestBackend(t, time.Minute)
+		inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).Return(empty, nil)
+		// the storage contract: reading a zero-type model must return ErrNotFound
+		inner.EXPECT().ReadAuthorizationModel(gomock.Any(), storeID, empty.GetId()).Return(nil, storage.ErrNotFound)
+
+		_, err := backend.FindLatestAuthorizationModel(ctx, storeID)
+		require.NoError(t, err)
+		_, err = backend.ReadAuthorizationModel(ctx, storeID, empty.GetId())
+		require.ErrorIs(t, err, storage.ErrNotFound)
 	})
 
 	t.Run("not_found_is_not_cached", func(t *testing.T) {

@@ -247,7 +247,8 @@ These two caches are always active and are independent of the caching flags desc
 - **Cache key**: `LATEST_MODEL + storeID`
 - **TTL**: `OPENFGA_DATASTORE_LATEST_AUTHORIZATION_MODEL_CACHE_TTL` / `--datastore-latest-authorization-model-cache-ttl` (default `0s`, disabled)
 - **Invalidation**: a model write on a node drops that node's entry, even if the write returns an error. Errors, including "not found", are never cached.
-- **Staleness trade-off**: other nodes, and reads served by a lagging replica, may keep returning the previous latest model for up to the TTL after a write. Requests that pass an explicit `authorization_model_id` are unaffected. Choose a TTL you can tolerate for new models to become visible.
+- **Staleness trade-off**: other nodes may keep returning the previous latest model for up to the TTL after a write. With a read replica, a lookup that reads stale data after a write can re-cache the previous model for a full TTL, so staleness can last up to the replica lag plus the TTL. Requests that pass an explicit `authorization_model_id` are unaffected. Choose a TTL you can tolerate for new models to become visible.
+- **Consistency preference**: like the other authorization model caches, it is not bypassed by `HIGHER_CONSISTENCY`. Pass an explicit `authorization_model_id` when a request must see a specific model.
 
 ### Typesystem Cache
 

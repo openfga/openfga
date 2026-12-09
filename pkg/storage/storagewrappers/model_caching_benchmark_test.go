@@ -2,11 +2,14 @@ package storagewrappers
 
 import (
 	"context"
+	"runtime"
 	"testing"
 	"time"
 
 	"github.com/oklog/ulid/v2"
 	"github.com/stretchr/testify/require"
+
+	openfgav1 "github.com/openfga/api/proto/openfga/v1"
 
 	"github.com/openfga/openfga/pkg/storage/memory"
 )
@@ -26,14 +29,17 @@ func BenchmarkCachedFindLatestAuthorizationModel(b *testing.B) {
 			b.ReportAllocs()
 			b.ResetTimer()
 			b.RunParallel(func(pb *testing.PB) {
+				// Worker-local: the shared benchSink would be a data race under RunParallel.
+				var last *openfgav1.AuthorizationModel
 				for pb.Next() {
 					m, err := backend.FindLatestAuthorizationModel(ctx, storeID)
 					if err != nil {
 						b.Error(err)
 						return
 					}
-					benchSink = m
+					last = m
 				}
+				runtime.KeepAlive(last)
 			})
 		})
 	}

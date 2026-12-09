@@ -293,8 +293,9 @@ func WithAuthorizationModelCacheSize(maxAuthorizationModelCacheSize int) OpenFGA
 
 // WithLatestAuthorizationModelCacheTTL remembers each store's latest authorization model for ttl so requests
 // without an authorization model ID skip a datastore round trip. 0 (the default) disables it.
-// After a model write, the writing node invalidates immediately; other nodes, and reads from a lagging
-// replica, may keep serving the previous latest model for up to ttl.
+// After a model write, the writing node invalidates immediately; other nodes may keep serving the previous
+// latest model for up to ttl. A lookup served by a lagging read replica can re-cache the previous model for
+// a full ttl, so staleness can last up to the replica lag plus ttl.
 func WithLatestAuthorizationModelCacheTTL(ttl time.Duration) OpenFGAServiceV1Option {
 	return func(s *Server) {
 		s.latestAuthorizationModelCacheTTL = ttl
