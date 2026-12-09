@@ -221,6 +221,8 @@ func NewRunCommand() *cobra.Command {
 
 	flags.Int("datastore-max-cache-size", defaultConfig.Datastore.MaxCacheSize, "the maximum number of authorization models that will be cached in memory")
 
+	flags.Duration("datastore-latest-authorization-model-id-cache-ttl", defaultConfig.Datastore.LatestAuthorizationModelIDCacheTTL, "how long a store's latest authorization model ID is cached in memory to skip a datastore lookup on requests without an authorization model ID (0 disables it). After a model write only the writing node invalidates immediately; other nodes may serve the previous latest model for up to this duration")
+
 	flags.Int("datastore-max-typesystem-cache-size", defaultConfig.Datastore.MaxTypesystemCacheSize, "the maximum number of type system models that will be cached in memory")
 
 	flags.Int("datastore-min-open-conns", defaultConfig.Datastore.MinOpenConns, "the minimum number of open connections to the datastore")
@@ -1074,6 +1076,7 @@ func (s *ServerContext) Run(ctx context.Context, config *serverconfig.Config) er
 		server.WithAuthzenBaseURL(config.Authzen.BaseURL),
 		server.WithContinuationTokenSerializer(continuationTokenSerializer),
 		server.WithAuthorizationModelCacheSize(config.Datastore.MaxCacheSize),
+		server.WithLatestAuthorizationModelIDCacheTTL(config.Datastore.LatestAuthorizationModelIDCacheTTL),
 		server.WithTypesystemCacheSize(config.Datastore.MaxTypesystemCacheSize),
 		server.WithLogger(s.Logger),
 		server.WithTransport(gateway.NewRPCTransport(s.Logger)),

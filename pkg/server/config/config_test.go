@@ -941,6 +941,34 @@ func TestVerifyServerSettings(t *testing.T) {
 		})
 	})
 
+	t.Run("verify_latest_authorization_model_id_cache_ttl", func(t *testing.T) {
+		t.Run("default_is_disabled", func(t *testing.T) {
+			require.Zero(t, DefaultConfig().Datastore.LatestAuthorizationModelIDCacheTTL)
+		})
+
+		t.Run("negative_is_rejected", func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Datastore.LatestAuthorizationModelIDCacheTTL = -time.Second
+
+			err := cfg.VerifyServerSettings()
+			require.EqualError(t, err, "datastore latestAuthorizationModelIDCacheTTL must be a non-negative time duration")
+		})
+
+		t.Run("zero_is_accepted", func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Datastore.LatestAuthorizationModelIDCacheTTL = 0
+
+			require.NoError(t, cfg.VerifyServerSettings())
+		})
+
+		t.Run("positive_is_accepted", func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Datastore.LatestAuthorizationModelIDCacheTTL = time.Second
+
+			require.NoError(t, cfg.VerifyServerSettings())
+		})
+	})
+
 	t.Run("verify_ping_settings", func(t *testing.T) {
 		t.Run("negative_ping_timeout_duration", func(t *testing.T) {
 			cfg := DefaultConfig()

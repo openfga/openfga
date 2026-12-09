@@ -116,6 +116,9 @@ func bindRunFlagsFunc(flags *pflag.FlagSet) func(*cobra.Command, []string) {
 		util.MustBindPFlag("datastore.maxCacheSize", flags.Lookup("datastore-max-cache-size"))
 		util.MustBindEnv("datastore.maxCacheSize", "OPENFGA_DATASTORE_MAX_CACHE_SIZE", "OPENFGA_DATASTORE_MAXCACHESIZE")
 
+		util.MustBindPFlag("datastore.latestAuthorizationModelIDCacheTTL", flags.Lookup("datastore-latest-authorization-model-id-cache-ttl"))
+		util.MustBindEnv("datastore.latestAuthorizationModelIDCacheTTL", "OPENFGA_DATASTORE_LATEST_AUTHORIZATION_MODEL_ID_CACHE_TTL", "OPENFGA_DATASTORE_LATESTAUTHORIZATIONMODELIDCACHETTL")
+
 		util.MustBindPFlag("datastore.maxTypesystemCacheSize", flags.Lookup("datastore-max-typesystem-cache-size"))
 		util.MustBindEnv("datastore.maxTypesystemCacheSize", "OPENFGA_DATASTORE_MAX_TYPESYSTEM_CACHE_SIZE", "OPENFGA_DATASTORE_MAXTYPESYSTEMCACHESIZE")
 
