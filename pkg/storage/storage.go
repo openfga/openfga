@@ -156,10 +156,10 @@ type TupleBackend interface {
 // RelationshipTupleReader is an interface that defines the set of
 // methods required to read relationship tuples from a data store.
 type RelationshipTupleReader interface {
-	// Querier returns an adapter.Querier bound to this backend for executing typed query.Statement
-	// values at the given consistency, or nil if the backend does not support the typed-AST query
-	// surface. A non-nil Querier must support the full surface.
-	Querier(consistency openfgav1.ConsistencyPreference) adapter.Querier
+	// Solver returns an adapter.Solver bound to this backend for resolving Subproblem ASTs at
+	// the given consistency, or nil if the backend does not support the solver surface. A non-nil
+	// Solver must support the full surface.
+	Solver(consistency openfgav1.ConsistencyPreference) adapter.Solver
 
 	// Read the set of tuples associated with `store` and `tupleKey`, which may be nil or partially filled. If nil,
 	// Read will return an iterator over all the tuples in the given `store`. If the `tupleKey` is partially filled,

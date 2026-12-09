@@ -57,20 +57,6 @@ func (mr *MockTupleBackendMockRecorder) MaxTuplesPerWrite() *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MaxTuplesPerWrite", reflect.TypeOf((*MockTupleBackend)(nil).MaxTuplesPerWrite))
 }
 
-// Querier mocks base method.
-func (m *MockTupleBackend) Querier(consistency openfgav1.ConsistencyPreference) adapter.Querier {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Querier", consistency)
-	ret0, _ := ret[0].(adapter.Querier)
-	return ret0
-}
-
-// Querier indicates an expected call of Querier.
-func (mr *MockTupleBackendMockRecorder) Querier(consistency any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Querier", reflect.TypeOf((*MockTupleBackend)(nil).Querier), consistency)
-}
-
 // Read mocks base method.
 func (m *MockTupleBackend) Read(ctx context.Context, store string, filter storage.ReadFilter, options storage.ReadOptions) (storage.TupleIterator, error) {
 	m.ctrl.T.Helper()
@@ -147,6 +133,20 @@ func (mr *MockTupleBackendMockRecorder) ReadUsersetTuples(ctx, store, filter, op
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReadUsersetTuples", reflect.TypeOf((*MockTupleBackend)(nil).ReadUsersetTuples), ctx, store, filter, options)
 }
 
+// Solver mocks base method.
+func (m *MockTupleBackend) Solver(consistency openfgav1.ConsistencyPreference) adapter.Solver {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Solver", consistency)
+	ret0, _ := ret[0].(adapter.Solver)
+	return ret0
+}
+
+// Solver indicates an expected call of Solver.
+func (mr *MockTupleBackendMockRecorder) Solver(consistency any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Solver", reflect.TypeOf((*MockTupleBackend)(nil).Solver), consistency)
+}
+
 // Write mocks base method.
 func (m *MockTupleBackend) Write(ctx context.Context, store string, d storage.Deletes, w storage.Writes, opts ...storage.TupleWriteOption) error {
 	m.ctrl.T.Helper()
@@ -188,20 +188,6 @@ func NewMockRelationshipTupleReader(ctrl *gomock.Controller) *MockRelationshipTu
 // EXPECT returns an object that allows the caller to indicate expected use.
 func (m *MockRelationshipTupleReader) EXPECT() *MockRelationshipTupleReaderMockRecorder {
 	return m.recorder
-}
-
-// Querier mocks base method.
-func (m *MockRelationshipTupleReader) Querier(consistency openfgav1.ConsistencyPreference) adapter.Querier {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Querier", consistency)
-	ret0, _ := ret[0].(adapter.Querier)
-	return ret0
-}
-
-// Querier indicates an expected call of Querier.
-func (mr *MockRelationshipTupleReaderMockRecorder) Querier(consistency any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Querier", reflect.TypeOf((*MockRelationshipTupleReader)(nil).Querier), consistency)
 }
 
 // Read mocks base method.
@@ -278,6 +264,20 @@ func (m *MockRelationshipTupleReader) ReadUsersetTuples(ctx context.Context, sto
 func (mr *MockRelationshipTupleReaderMockRecorder) ReadUsersetTuples(ctx, store, filter, options any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReadUsersetTuples", reflect.TypeOf((*MockRelationshipTupleReader)(nil).ReadUsersetTuples), ctx, store, filter, options)
+}
+
+// Solver mocks base method.
+func (m *MockRelationshipTupleReader) Solver(consistency openfgav1.ConsistencyPreference) adapter.Solver {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Solver", consistency)
+	ret0, _ := ret[0].(adapter.Solver)
+	return ret0
+}
+
+// Solver indicates an expected call of Solver.
+func (mr *MockRelationshipTupleReaderMockRecorder) Solver(consistency any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Solver", reflect.TypeOf((*MockRelationshipTupleReader)(nil).Solver), consistency)
 }
 
 // MockRelationshipTupleWriter is a mock of RelationshipTupleWriter interface.
@@ -888,20 +888,6 @@ func (mr *MockOpenFGADatastoreMockRecorder) MaxTypesPerAuthorizationModel() *gom
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MaxTypesPerAuthorizationModel", reflect.TypeOf((*MockOpenFGADatastore)(nil).MaxTypesPerAuthorizationModel))
 }
 
-// Querier mocks base method.
-func (m *MockOpenFGADatastore) Querier(consistency openfgav1.ConsistencyPreference) adapter.Querier {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Querier", consistency)
-	ret0, _ := ret[0].(adapter.Querier)
-	return ret0
-}
-
-// Querier indicates an expected call of Querier.
-func (mr *MockOpenFGADatastoreMockRecorder) Querier(consistency any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Querier", reflect.TypeOf((*MockOpenFGADatastore)(nil).Querier), consistency)
-}
-
 // Read mocks base method.
 func (m *MockOpenFGADatastore) Read(ctx context.Context, store string, filter storage.ReadFilter, options storage.ReadOptions) (storage.TupleIterator, error) {
 	m.ctrl.T.Helper()
@@ -1038,6 +1024,20 @@ func (m *MockOpenFGADatastore) ReadUsersetTuples(ctx context.Context, store stri
 func (mr *MockOpenFGADatastoreMockRecorder) ReadUsersetTuples(ctx, store, filter, options any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReadUsersetTuples", reflect.TypeOf((*MockOpenFGADatastore)(nil).ReadUsersetTuples), ctx, store, filter, options)
+}
+
+// Solver mocks base method.
+func (m *MockOpenFGADatastore) Solver(consistency openfgav1.ConsistencyPreference) adapter.Solver {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Solver", consistency)
+	ret0, _ := ret[0].(adapter.Solver)
+	return ret0
+}
+
+// Solver indicates an expected call of Solver.
+func (mr *MockOpenFGADatastoreMockRecorder) Solver(consistency any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Solver", reflect.TypeOf((*MockOpenFGADatastore)(nil).Solver), consistency)
 }
 
 // Write mocks base method.

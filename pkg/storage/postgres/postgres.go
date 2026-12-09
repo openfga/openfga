@@ -35,6 +35,7 @@ import (
 	"github.com/openfga/openfga/pkg/logger"
 	"github.com/openfga/openfga/pkg/storage"
 	"github.com/openfga/openfga/pkg/storage/adapter"
+	pgadapter "github.com/openfga/openfga/pkg/storage/adapter/postgres"
 	"github.com/openfga/openfga/pkg/storage/sqlcommon"
 	tupleUtils "github.com/openfga/openfga/pkg/tuple"
 )
@@ -318,9 +319,13 @@ func (s *Datastore) Close() {
 	}
 }
 
-// Querier see [storage.RelationshipTupleReader].Querier.
-func (s *Datastore) Querier(_ openfgav1.ConsistencyPreference) adapter.Querier {
-	return nil
+// Solver see [storage.RelationshipTupleReader].Solver.
+func (s *Datastore) Solver(consistency openfgav1.ConsistencyPreference) adapter.Solver {
+	pool := s.getPgxPool(consistency)
+	if pool == nil {
+		return nil
+	}
+	return pgadapter.NewAdapter(pool)
 }
 
 // getPgxPool returns the pgxpool.Pool based on consistency options.

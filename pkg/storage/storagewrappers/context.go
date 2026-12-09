@@ -6,6 +6,8 @@ import (
 	openfgav1 "github.com/openfga/api/proto/openfga/v1"
 
 	"github.com/openfga/openfga/pkg/storage"
+	"github.com/openfga/openfga/pkg/storage/adapter"
+	"github.com/openfga/openfga/pkg/storage/adapter/ast"
 )
 
 // ContextTracerWrapper is a wrapper for a datastore that introduces a new context to the underlying datastore methods.
@@ -24,48 +26,69 @@ func NewContextWrapper(inner storage.OpenFGADatastore) *ContextTracerWrapper {
 	return &ContextTracerWrapper{inner}
 }
 
-// queryContext generates a new context that is independent of the provided
-// context timeout.
-func queryContext(ctx context.Context) context.Context {
-	return context.WithoutCancel(ctx)
-}
-
 // Close ensures proper cleanup and closure of resources associated with the OpenFGADatastore.
 func (c *ContextTracerWrapper) Close() {
 	c.OpenFGADatastore.Close()
 }
 
+// Solver see [storage.RelationshipTupleReader].Solver.
+func (c *ContextTracerWrapper) Solver(consistency openfgav1.ConsistencyPreference) adapter.Solver {
+	inner := c.OpenFGADatastore.Solver(consistency)
+	if inner == nil {
+		return nil
+	}
+	return &contextSolver{Solver: inner}
+}
+
+type contextSolver struct {
+	adapter.Solver
+}
+
+// Solve runs the delegate with a context that ignores the request's cancellation but keeps its deadline.
+func (r *contextSolver) Solve(ctx context.Context, storeID string, subp ast.Subproblem, subjectID string, objectIDs ...string) (bool, []adapter.TupleRow, error) {
+	var solveCtx context.Context
+	var cancel context.CancelFunc
+	if deadline, ok := ctx.Deadline(); ok {
+		solveCtx, cancel = context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	} else {
+		solveCtx, cancel = context.WithCancel(context.WithoutCancel(ctx))
+	}
+	defer cancel()
+
+	return r.Solver.Solve(solveCtx, storeID, subp, subjectID, objectIDs...)
+}
+
 // Read see [storage.RelationshipTupleReader.ReadUserTuple].
 func (c *ContextTracerWrapper) Read(ctx context.Context, store string, filter storage.ReadFilter, options storage.ReadOptions) (storage.TupleIterator, error) {
-	queryCtx := queryContext(ctx)
+	queryCtx := context.WithoutCancel(ctx)
 
 	return c.OpenFGADatastore.Read(queryCtx, store, filter, options)
 }
 
 // ReadPage see [storage.RelationshipTupleReader.ReadPage].
 func (c *ContextTracerWrapper) ReadPage(ctx context.Context, store string, filter storage.ReadFilter, options storage.ReadPageOptions) ([]*openfgav1.Tuple, string, error) {
-	queryCtx := queryContext(ctx)
+	queryCtx := context.WithoutCancel(ctx)
 
 	return c.OpenFGADatastore.ReadPage(queryCtx, store, filter, options)
 }
 
 // ReadUserTuple see [storage.RelationshipTupleReader].ReadUserTuple.
 func (c *ContextTracerWrapper) ReadUserTuple(ctx context.Context, store string, filter storage.ReadUserTupleFilter, options storage.ReadUserTupleOptions) (*openfgav1.Tuple, error) {
-	queryCtx := queryContext(ctx)
+	queryCtx := context.WithoutCancel(ctx)
 
 	return c.OpenFGADatastore.ReadUserTuple(queryCtx, store, filter, options)
 }
 
 // ReadUsersetTuples see [storage.RelationshipTupleReader].ReadUsersetTuples.
 func (c *ContextTracerWrapper) ReadUsersetTuples(ctx context.Context, store string, filter storage.ReadUsersetTuplesFilter, options storage.ReadUsersetTuplesOptions) (storage.TupleIterator, error) {
-	queryCtx := queryContext(ctx)
+	queryCtx := context.WithoutCancel(ctx)
 
 	return c.OpenFGADatastore.ReadUsersetTuples(queryCtx, store, filter, options)
 }
 
 // ReadStartingWithUser see [storage.RelationshipTupleReader].ReadStartingWithUser.
 func (c *ContextTracerWrapper) ReadStartingWithUser(ctx context.Context, store string, opts storage.ReadStartingWithUserFilter, options storage.ReadStartingWithUserOptions) (storage.TupleIterator, error) {
-	queryCtx := queryContext(ctx)
+	queryCtx := context.WithoutCancel(ctx)
 
 	return c.OpenFGADatastore.ReadStartingWithUser(queryCtx, store, opts, options)
 }
