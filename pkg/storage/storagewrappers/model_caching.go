@@ -35,22 +35,40 @@ type cachedOpenFGADatastore struct {
 
 	latestModelTTL time.Duration
 
-	// Entries are never evicted: one small entry per store that has had a lookup miss or a write.
-	storeGens sync.Map // storeID -> *storeGen
+	// genMu makes a lookup's generation check and cache Sets atomic with a write's invalidation.
+	genMu sync.Mutex
+	// gens holds a store only while a lookup for it is in flight, so unknown store IDs cannot grow it without bound.
+	gens map[string]*storeGen
 }
 
-// storeGen's mu makes a lookup's generation check and cache Sets atomic with a write's invalidation of the same store.
+// storeGen counts writes to a store; refs is the number of in-flight lookups relying on it.
 type storeGen struct {
-	mu  sync.Mutex
-	gen uint64
+	gen  uint64
+	refs int
 }
 
-func (c *cachedOpenFGADatastore) storeGenFor(storeID string) *storeGen {
-	if g, ok := c.storeGens.Load(storeID); ok {
-		return g.(*storeGen)
+// beginLookup registers an in-flight lookup and returns the store's generation to compare against after it.
+func (c *cachedOpenFGADatastore) beginLookup(storeID string) (*storeGen, uint64) {
+	c.genMu.Lock()
+	defer c.genMu.Unlock()
+
+	sg, ok := c.gens[storeID]
+	if !ok {
+		sg = &storeGen{}
+		c.gens[storeID] = sg
 	}
-	g, _ := c.storeGens.LoadOrStore(storeID, &storeGen{})
-	return g.(*storeGen)
+	sg.refs++
+	return sg, sg.gen
+}
+
+func (c *cachedOpenFGADatastore) endLookup(storeID string, sg *storeGen) {
+	c.genMu.Lock()
+	defer c.genMu.Unlock()
+
+	sg.refs--
+	if sg.refs == 0 {
+		delete(c.gens, storeID)
+	}
 }
 
 // CachedOpenFGADatastoreOption configures [NewCachedOpenFGADatastore].
@@ -80,6 +98,7 @@ func NewCachedOpenFGADatastore(inner storage.OpenFGADatastore, maxSize int, opts
 	c := &cachedOpenFGADatastore{
 		OpenFGADatastore: inner,
 		cache:            *cache,
+		gens:             make(map[string]*storeGen),
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -167,10 +186,8 @@ func (c *cachedOpenFGADatastore) FindLatestAuthorizationModel(ctx context.Contex
 			return model, nil
 		}
 
-		sg := c.storeGenFor(storeID)
-		sg.mu.Lock()
-		gen := sg.gen
-		sg.mu.Unlock()
+		sg, gen := c.beginLookup(storeID)
+		defer c.endLookup(storeID, sg)
 
 		model, err := c.OpenFGADatastore.FindLatestAuthorizationModel(ctx, storeID)
 		if err != nil {
@@ -180,13 +197,13 @@ func (c *cachedOpenFGADatastore) FindLatestAuthorizationModel(ctx context.Contex
 
 		// A write that landed during the lookup bumped gen; caching this result would resurrect the previous model.
 		// Zero-type models are skipped because ReadAuthorizationModel must return ErrNotFound for them.
-		sg.mu.Lock()
+		c.genMu.Lock()
 		if sg.gen == gen && len(model.GetTypeDefinitions()) > 0 {
 			entry := &cachedAuthorizationModel{model}
 			c.cache.Set(LatestModelCacheKey(storeID), entry, c.latestModelTTL)
 			c.cache.Set(ModelCacheKey(storeID, model.GetId()), entry, ttl)
 		}
-		sg.mu.Unlock()
+		c.genMu.Unlock()
 		return model, nil
 	})
 	if err != nil {
@@ -201,11 +218,12 @@ func (c *cachedOpenFGADatastore) WriteAuthorizationModel(ctx context.Context, st
 
 	if c.latestModelTTL > 0 {
 		// Invalidate even on error: a write can commit and still return one (e.g. timeout after commit).
-		sg := c.storeGenFor(storeID)
-		sg.mu.Lock()
-		sg.gen++
+		c.genMu.Lock()
+		if sg, ok := c.gens[storeID]; ok {
+			sg.gen++
+		}
 		c.cache.Delete(LatestModelCacheKey(storeID))
-		sg.mu.Unlock()
+		c.genMu.Unlock()
 		// Callers arriving after the write must not join a lookup that started before it.
 		c.lookupGroup.Forget("FindLatestAuthorizationModel:" + storeID)
 	}

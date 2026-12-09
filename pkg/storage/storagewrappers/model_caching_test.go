@@ -461,6 +461,31 @@ func TestFindLatestAuthorizationModelWithLatestModelTTL(t *testing.T) {
 		require.ErrorIs(t, err, storage.ErrNotFound)
 	})
 
+	t.Run("generation_state_is_released_after_lookups", func(t *testing.T) {
+		inner, backend := newLatestTestBackend(t, time.Minute)
+		found, missing := newLatestTestModel(), []string{}
+		inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), gomock.Any()).AnyTimes().DoAndReturn(
+			func(_ context.Context, storeID string) (*openfgav1.AuthorizationModel, error) {
+				for _, m := range missing {
+					if m == storeID {
+						return nil, storage.ErrNotFound
+					}
+				}
+				return found, nil
+			})
+		for i := 0; i < 50; i++ {
+			missing = append(missing, ulid.Make().String())
+			_, err := backend.FindLatestAuthorizationModel(ctx, missing[i])
+			require.ErrorIs(t, err, storage.ErrNotFound)
+			_, err = backend.FindLatestAuthorizationModel(ctx, ulid.Make().String())
+			require.NoError(t, err)
+		}
+
+		backend.genMu.Lock()
+		defer backend.genMu.Unlock()
+		require.Empty(t, backend.gens)
+	})
+
 	t.Run("not_found_is_not_cached", func(t *testing.T) {
 		storeID := ulid.Make().String()
 		m1 := newLatestTestModel()
