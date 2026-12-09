@@ -11,9 +11,9 @@ The subject of a direct edge lives on the node: `RewriteThis` and
 
 `Weight` is the subproblem's resolved weight and `HasConditions` records
 whether any leaf carries a named condition. A conditioned subproblem makes
-`Resolve` gather candidate tuples for in-app CEL instead of returning a boolean.
+`Solve` gather candidate tuples for in-app CEL instead of returning a boolean.
 A frontier subproblem — a hop node (TTU or userset) with no children — makes
-`Resolve` return the intermediate object-id frontier (rows whose `ObjectID` is
+`Solve` return the intermediate object-id frontier (rows whose `ObjectID` is
 the intermediate id), which the engine then continues resolving from.
 
 ## Weight-one: direct subproblem
@@ -228,7 +228,7 @@ w1Nested := Subproblem{
 ## Weight-one: with a condition
 
 `document#viewer: [user with in_region] or owner`. The conditioned leaf carries
-`Condition`, so `HasConditions` is true and `Resolve` returns candidate rows for
+`Condition`, so `HasConditions` is true and `Solve` returns candidate rows for
 in-app CEL rather than a boolean.
 
 Model DSL:
@@ -267,7 +267,7 @@ w1Conditioned := Subproblem{
 
 `document#viewer` via `document#parent -> group#member`, where `group#member`
 is `[user with in_region]`. A condition anywhere in the tree sets
-`HasConditions`, so `Resolve` gathers rows for in-app CEL rather than returning
+`HasConditions`, so `Solve` gathers rows for in-app CEL rather than returning
 a boolean. The hop still has a child, so this is not a frontier.
 
 Model DSL:
@@ -314,9 +314,9 @@ w2Conditioned := Subproblem{
 
 `document#viewer: viewer from parent`, `folder#viewer: [group#member]`,
 `group#member: [user]` is weight-three, so it cannot resolve in one query. The
-engine resolves it a hop at a time: it first hands the resolver a subproblem
+engine resolves it a hop at a time: it first hands the solver a subproblem
 whose root hop has **no children** — the frontier signal — with `Weight` 3.
-`Resolve` returns rows whose `ObjectID` is the intermediate `folder` id (the
+`Solve` returns rows whose `ObjectID` is the intermediate `folder` id (the
 document's parents via `parent`); the engine then issues the next subproblem
 (`folder#viewer`) over that frontier. `SubjectRelation` is omitted: the frontier
 is the folder identifiers themselves, so the target relation on `folder` is not

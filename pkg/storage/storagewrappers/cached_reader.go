@@ -91,9 +91,9 @@ func NewCachedTupleReader(
 	return c
 }
 
-// Resolver see [storage.RelationshipTupleReader].Resolver.
-func (c *CachedTupleReader) Resolver(consistency openfgav1.ConsistencyPreference) adapter.Solver {
-	return c.delegate.Resolver(consistency)
+// Solver see [storage.RelationshipTupleReader].Solver.
+func (c *CachedTupleReader) Solver(consistency openfgav1.ConsistencyPreference) adapter.Solver {
+	return c.delegate.Solver(consistency)
 }
 
 // ReadUsersetTuples reads userset tuples with caching.

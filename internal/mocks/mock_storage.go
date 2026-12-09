@@ -133,18 +133,18 @@ func (mr *MockTupleBackendMockRecorder) ReadUsersetTuples(ctx, store, filter, op
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReadUsersetTuples", reflect.TypeOf((*MockTupleBackend)(nil).ReadUsersetTuples), ctx, store, filter, options)
 }
 
-// Resolver mocks base method.
-func (m *MockTupleBackend) Resolver(consistency openfgav1.ConsistencyPreference) adapter.Solver {
+// Solver mocks base method.
+func (m *MockTupleBackend) Solver(consistency openfgav1.ConsistencyPreference) adapter.Solver {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Resolver", consistency)
+	ret := m.ctrl.Call(m, "Solver", consistency)
 	ret0, _ := ret[0].(adapter.Solver)
 	return ret0
 }
 
-// Resolver indicates an expected call of Resolver.
-func (mr *MockTupleBackendMockRecorder) Resolver(consistency any) *gomock.Call {
+// Solver indicates an expected call of Solver.
+func (mr *MockTupleBackendMockRecorder) Solver(consistency any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Resolver", reflect.TypeOf((*MockTupleBackend)(nil).Resolver), consistency)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Solver", reflect.TypeOf((*MockTupleBackend)(nil).Solver), consistency)
 }
 
 // Write mocks base method.
@@ -266,18 +266,18 @@ func (mr *MockRelationshipTupleReaderMockRecorder) ReadUsersetTuples(ctx, store,
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReadUsersetTuples", reflect.TypeOf((*MockRelationshipTupleReader)(nil).ReadUsersetTuples), ctx, store, filter, options)
 }
 
-// Resolver mocks base method.
-func (m *MockRelationshipTupleReader) Resolver(consistency openfgav1.ConsistencyPreference) adapter.Solver {
+// Solver mocks base method.
+func (m *MockRelationshipTupleReader) Solver(consistency openfgav1.ConsistencyPreference) adapter.Solver {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Resolver", consistency)
+	ret := m.ctrl.Call(m, "Solver", consistency)
 	ret0, _ := ret[0].(adapter.Solver)
 	return ret0
 }
 
-// Resolver indicates an expected call of Resolver.
-func (mr *MockRelationshipTupleReaderMockRecorder) Resolver(consistency any) *gomock.Call {
+// Solver indicates an expected call of Solver.
+func (mr *MockRelationshipTupleReaderMockRecorder) Solver(consistency any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Resolver", reflect.TypeOf((*MockRelationshipTupleReader)(nil).Resolver), consistency)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Solver", reflect.TypeOf((*MockRelationshipTupleReader)(nil).Solver), consistency)
 }
 
 // MockRelationshipTupleWriter is a mock of RelationshipTupleWriter interface.
@@ -1026,18 +1026,18 @@ func (mr *MockOpenFGADatastoreMockRecorder) ReadUsersetTuples(ctx, store, filter
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReadUsersetTuples", reflect.TypeOf((*MockOpenFGADatastore)(nil).ReadUsersetTuples), ctx, store, filter, options)
 }
 
-// Resolver mocks base method.
-func (m *MockOpenFGADatastore) Resolver(consistency openfgav1.ConsistencyPreference) adapter.Solver {
+// Solver mocks base method.
+func (m *MockOpenFGADatastore) Solver(consistency openfgav1.ConsistencyPreference) adapter.Solver {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Resolver", consistency)
+	ret := m.ctrl.Call(m, "Solver", consistency)
 	ret0, _ := ret[0].(adapter.Solver)
 	return ret0
 }
 
-// Resolver indicates an expected call of Resolver.
-func (mr *MockOpenFGADatastoreMockRecorder) Resolver(consistency any) *gomock.Call {
+// Solver indicates an expected call of Solver.
+func (mr *MockOpenFGADatastoreMockRecorder) Solver(consistency any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Resolver", reflect.TypeOf((*MockOpenFGADatastore)(nil).Resolver), consistency)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Solver", reflect.TypeOf((*MockOpenFGADatastore)(nil).Solver), consistency)
 }
 
 // Write mocks base method.
