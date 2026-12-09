@@ -253,6 +253,8 @@ func NewRunCommand() *cobra.Command {
 
 	flags.String("log-timestamp-format", defaultConfig.Log.TimestampFormat, "the timestamp format to use for log messages")
 
+	flags.Bool("log-sampling-enabled", defaultConfig.Log.SamplingEnabled, "sample repeated log entries")
+
 	flags.Bool("trace-enabled", defaultConfig.Trace.Enabled, "enable tracing")
 
 	flags.String("trace-otlp-endpoint", defaultConfig.Trace.OTLP.Endpoint, "the endpoint of the trace collector")
@@ -427,8 +429,17 @@ func run(_ *cobra.Command, _ []string) {
 		panic(err)
 	}
 
-	logger := logger.MustNewLogger(config.Log.Format, config.Log.Level, config.Log.TimestampFormat)
-	serverCtx := &ServerContext{Logger: logger}
+	serverLogger, err := logger.NewLogger(
+		logger.WithFormat(config.Log.Format),
+		logger.WithLevel(config.Log.Level),
+		logger.WithTimestampFormat(config.Log.TimestampFormat),
+		logger.WithSamplingEnabled(config.Log.SamplingEnabled),
+	)
+	if err != nil {
+		panic(err)
+	}
+
+	serverCtx := &ServerContext{Logger: serverLogger}
 	if err := serverCtx.Run(context.Background(), config); err != nil {
 		panic(err)
 	}

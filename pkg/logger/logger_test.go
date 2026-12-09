@@ -1,14 +1,50 @@
 package logger
 
 import (
+	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
 )
+
+func TestLogSampling(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		options []OptionLogger
+		want    int
+	}{
+		{name: "default", want: 101},
+		{name: "disabled", options: []OptionLogger{WithSamplingEnabled(false)}, want: 240},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "openfga.log")
+			log, err := NewLogger(append([]OptionLogger{WithFormat("json"), WithOutputPaths(path)}, tc.options...)...)
+			require.NoError(t, err)
+
+			entry := zapcore.Entry{
+				Level:   zapcore.InfoLevel,
+				Message: "grpc_req_complete",
+				Time:    time.Unix(1, 0),
+			}
+			for range 240 {
+				if checked := log.Core().Check(entry, nil); checked != nil {
+					checked.Write()
+				}
+			}
+
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, bytes.Count(data, []byte(`"msg":"grpc_req_complete"`)))
+		})
+	}
+}
 
 func TestWithoutContext(t *testing.T) {
 	for _, tc := range []struct {
