@@ -11,7 +11,15 @@ Try to keep listed changes to a concise bulleted list of simple explanations of 
 - Added additional coverage to the check matrix tests, specifically `and` relations combined with `but not` where the leaf is a TTU, userset, or wildcard. [#3446](https://github.com/openfga/openfga/pull/3446)
 
 ### Changed
-- Various dependency updates, including `google.golang.org/grpc` v1.85.0, `github.com/jackc/pgx/v5` v5.13.0, `github.com/go-sql-driver/mysql` v1.11.0, `cel.dev/cel-go` v0.33.4, `github.com/pressly/goose/v3` v3.30.2 and `modernc.org/sqlite` v1.62.0. [#3440](https://github.com/openfga/openfga/pull/3440)
+- Various dependency updates, including `grpc` v1.85.0, `go-sql-driver/mysql` v1.11.0 and `cel-go` v0.33.4. [#3440](https://github.com/openfga/openfga/pull/3440)
+
+### Fixed
+- Postgres: updated `pgx` to v5.13.0, which fixes: [#3440](https://github.com/openfga/openfga/pull/3440)
+  - Healthy pooled connections being closed when a request is cancelled (since v1.19.0). [#3339](https://github.com/openfga/openfga/issues/3339)
+  - Rotated client certificates (`sslcert`/`sslkey`) not being used until restart. [#3428](https://github.com/openfga/openfga/issues/3428)
+
+### Security
+- Updated `pgx` to v5.13.0 to fix [GHSA-95fj-3fxw-g62g](https://github.com/jackc/pgx/security/advisories/GHSA-95fj-3fxw-g62g): with `require_auth` or `channel_binding=require` but no `sslmode=verify-full`, OpenFGA could accept a server that skips authentication. Affects v1.14.0-v1.23.0. [#3440](https://github.com/openfga/openfga/pull/3440)
 
 ## [1.23.0] - 2026-11-20
 ### Added
