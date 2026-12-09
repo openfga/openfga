@@ -20,6 +20,7 @@ import (
 	"github.com/openfga/openfga/internal/mocks"
 	"github.com/openfga/openfga/pkg/storage"
 	"github.com/openfga/openfga/pkg/storage/cache/keys"
+	"github.com/openfga/openfga/pkg/storage/memory"
 	"github.com/openfga/openfga/pkg/typesystem"
 )
 
@@ -171,6 +172,24 @@ func (h *missHookCache) Get(k keys.Key) *cachedAuthorizationModel {
 	return v
 }
 
+// setRecorderCache counts Sets of one key, to prove a stale value is never cached even briefly.
+type setRecorderCache struct {
+	storage.InMemoryCache[*cachedAuthorizationModel]
+	key       keys.Key
+	sets      atomic.Int32
+	beforeSet func() // runs just before a Set of key, to land a write between a lookup's check and its Set
+}
+
+func (r *setRecorderCache) Set(k keys.Key, v *cachedAuthorizationModel, d time.Duration) {
+	if k == r.key {
+		r.sets.Add(1)
+		if r.beforeSet != nil {
+			r.beforeSet()
+		}
+	}
+	r.InMemoryCache.Set(k, v, d)
+}
+
 func TestFindLatestAuthorizationModelWithLatestModelTTL(t *testing.T) {
 	t.Cleanup(func() { goleak.VerifyNone(t) })
 	ctx := context.Background()
@@ -230,28 +249,14 @@ func TestFindLatestAuthorizationModelWithLatestModelTTL(t *testing.T) {
 		require.Equal(t, m2.GetId(), got.GetId())
 	})
 
-	t.Run("hit_survives_model_entry_eviction", func(t *testing.T) {
-		storeID := ulid.Make().String()
-		m1 := newLatestTestModel()
-		inner, backend := newLatestTestBackend(t, time.Minute)
-		// no inner ReadAuthorizationModel expectation: an inner read fails the test
-		inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).Times(1).Return(m1, nil)
-
-		_, err := backend.FindLatestAuthorizationModel(ctx, storeID)
-		require.NoError(t, err)
-		backend.cache.Delete(ModelCacheKey(storeID, m1.GetId()))
-
-		got, err := backend.FindLatestAuthorizationModel(ctx, storeID)
-		require.NoError(t, err)
-		require.Equal(t, m1.GetId(), got.GetId())
-	})
-
-	t.Run("miss_warms_read_authorization_model", func(t *testing.T) {
+	t.Run("miss_does_not_cache_model_by_id", func(t *testing.T) {
+		// legacy multi-row SQL models can come back with a mismatched schema version from the latest lookup,
+		// so it must not seed the long-lived ID-keyed entry that explicit reads trust
 		storeID := ulid.Make().String()
 		m1 := newLatestTestModel()
 		inner, backend := newLatestTestBackend(t, time.Minute)
 		inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).Times(1).Return(m1, nil)
-		// no inner ReadAuthorizationModel expectation: an inner read fails the test
+		inner.EXPECT().ReadAuthorizationModel(gomock.Any(), storeID, m1.GetId()).Times(1).Return(m1, nil)
 
 		_, err := backend.FindLatestAuthorizationModel(ctx, storeID)
 		require.NoError(t, err)
@@ -447,43 +452,130 @@ func TestFindLatestAuthorizationModelWithLatestModelTTL(t *testing.T) {
 		require.Equal(t, m1.GetId(), got.GetId())
 	})
 
-	t.Run("zero_type_model_is_not_cached", func(t *testing.T) {
+	t.Run("write_during_lookup_never_caches_stale_model", func(t *testing.T) {
 		storeID := ulid.Make().String()
-		empty := &openfgav1.AuthorizationModel{Id: ulid.Make().String(), SchemaVersion: typesystem.SchemaVersion1_1}
+		m1, m2 := newLatestTestModel(), newLatestTestModel()
 		inner, backend := newLatestTestBackend(t, time.Minute)
-		inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).Return(empty, nil)
-		// the storage contract: reading a zero-type model must return ErrNotFound
-		inner.EXPECT().ReadAuthorizationModel(gomock.Any(), storeID, empty.GetId()).Return(nil, storage.ErrNotFound)
+		recorder := &setRecorderCache{InMemoryCache: backend.cache, key: LatestModelCacheKey(storeID)}
+		backend.cache = recorder
+		started, release := make(chan struct{}), make(chan struct{})
+		gomock.InOrder(
+			inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).DoAndReturn(
+				func(context.Context, string) (*openfgav1.AuthorizationModel, error) {
+					close(started)
+					<-release
+					return m1, nil
+				}),
+			inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).Return(m2, nil),
+		)
+		inner.EXPECT().WriteAuthorizationModel(gomock.Any(), storeID, m2).Return(nil)
+
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := backend.FindLatestAuthorizationModel(ctx, storeID)
+			assert.NoError(t, err)
+		}()
+		<-started
+		require.NoError(t, backend.WriteAuthorizationModel(ctx, storeID, m2))
+		close(release)
+		wg.Wait()
+
+		// a Set followed by a quick Delete would still be visible to concurrent readers in between
+		require.Zero(t, recorder.sets.Load())
+		got, err := backend.FindLatestAuthorizationModel(ctx, storeID)
+		require.NoError(t, err)
+		require.Equal(t, m2.GetId(), got.GetId())
+	})
+
+	t.Run("write_between_check_and_set_drops_the_fill", func(t *testing.T) {
+		storeID := ulid.Make().String()
+		m1, m2 := newLatestTestModel(), newLatestTestModel()
+		inner, backend := newLatestTestBackend(t, time.Minute)
+		recorder := &setRecorderCache{InMemoryCache: backend.cache, key: LatestModelCacheKey(storeID)}
+		recorder.beforeSet = func() {
+			recorder.beforeSet = nil
+			require.NoError(t, backend.WriteAuthorizationModel(ctx, storeID, m2))
+		}
+		backend.cache = recorder
+		gomock.InOrder(
+			inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).Return(m1, nil),
+			inner.EXPECT().WriteAuthorizationModel(gomock.Any(), storeID, m2).Return(nil),
+			inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).Return(m2, nil),
+		)
 
 		_, err := backend.FindLatestAuthorizationModel(ctx, storeID)
 		require.NoError(t, err)
-		_, err = backend.ReadAuthorizationModel(ctx, storeID, empty.GetId())
-		require.ErrorIs(t, err, storage.ErrNotFound)
+
+		// the stale fill was Set once, then must have been removed again by the post-Set check
+		require.Equal(t, int32(1), recorder.sets.Load())
+		got, err := backend.FindLatestAuthorizationModel(ctx, storeID)
+		require.NoError(t, err)
+		require.Equal(t, m2.GetId(), got.GetId())
 	})
 
-	t.Run("generation_state_is_released_after_lookups", func(t *testing.T) {
+	t.Run("lookups_do_not_create_generation_entries", func(t *testing.T) {
+		// a scan of unknown store IDs must not add entries; only writes do
 		inner, backend := newLatestTestBackend(t, time.Minute)
-		found, missing := newLatestTestModel(), []string{}
+		found := newLatestTestModel()
+		stores, missing := make([]string, 0, 40), map[string]bool{}
 		inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), gomock.Any()).AnyTimes().DoAndReturn(
 			func(_ context.Context, storeID string) (*openfgav1.AuthorizationModel, error) {
-				for _, m := range missing {
-					if m == storeID {
-						return nil, storage.ErrNotFound
-					}
+				if missing[storeID] {
+					return nil, storage.ErrNotFound
 				}
 				return found, nil
 			})
-		for i := 0; i < 50; i++ {
-			missing = append(missing, ulid.Make().String())
-			_, err := backend.FindLatestAuthorizationModel(ctx, missing[i])
-			require.ErrorIs(t, err, storage.ErrNotFound)
-			_, err = backend.FindLatestAuthorizationModel(ctx, ulid.Make().String())
-			require.NoError(t, err)
+		for i := 0; i < 40; i++ {
+			stores = append(stores, ulid.Make().String())
+			missing[stores[i]] = i%2 == 0
+			_, err := backend.FindLatestAuthorizationModel(ctx, stores[i])
+			if missing[stores[i]] {
+				require.ErrorIs(t, err, storage.ErrNotFound)
+			} else {
+				require.NoError(t, err)
+			}
 		}
 
-		backend.genMu.Lock()
-		defer backend.genMu.Unlock()
-		require.Empty(t, backend.gens)
+		for _, storeID := range stores {
+			require.Nil(t, backend.cache.Get(LatestGenCacheKey(storeID)))
+		}
+	})
+
+	t.Run("generation_entry_lost_mid_lookup_drops_fill", func(t *testing.T) {
+		storeID := ulid.Make().String()
+		m1, m2 := newLatestTestModel(), newLatestTestModel()
+		inner, backend := newLatestTestBackend(t, time.Minute)
+		started, release := make(chan struct{}), make(chan struct{})
+		inner.EXPECT().WriteAuthorizationModel(gomock.Any(), storeID, m1).Return(nil)
+		gomock.InOrder(
+			inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).DoAndReturn(
+				func(context.Context, string) (*openfgav1.AuthorizationModel, error) {
+					close(started)
+					<-release
+					return m1, nil
+				}),
+			inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).Return(m2, nil),
+		)
+		require.NoError(t, backend.WriteAuthorizationModel(ctx, storeID, m1))
+
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := backend.FindLatestAuthorizationModel(ctx, storeID)
+			assert.NoError(t, err)
+		}()
+		<-started
+		// the generation seen at the start is gone by the end (evicted or expired): the fill must be dropped, not trusted
+		backend.cache.Delete(LatestGenCacheKey(storeID))
+		close(release)
+		wg.Wait()
+
+		got, err := backend.FindLatestAuthorizationModel(ctx, storeID)
+		require.NoError(t, err)
+		require.Equal(t, m2.GetId(), got.GetId())
 	})
 
 	t.Run("not_found_is_not_cached", func(t *testing.T) {
@@ -546,4 +638,48 @@ func TestFindLatestAuthorizationModelWithLatestModelTTL(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, m1.GetId(), got.GetId())
 	})
+}
+
+func TestFindLatestAuthorizationModelConcurrentWritesSettleOnLatest(t *testing.T) {
+	t.Cleanup(func() { goleak.VerifyNone(t) })
+	ctx := context.Background()
+	backend, err := NewCachedOpenFGADatastore(memory.New(), 1000, WithLatestModelTTL(time.Minute))
+	require.NoError(t, err)
+	t.Cleanup(backend.Close)
+
+	for round := 0; round < 50; round++ {
+		storeID := ulid.Make().String()
+		require.NoError(t, backend.WriteAuthorizationModel(ctx, storeID, newLatestTestModel()))
+
+		stop := make(chan struct{})
+		var readers sync.WaitGroup
+		for i := 0; i < 4; i++ {
+			readers.Add(1)
+			go func() {
+				defer readers.Done()
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+						_, err := backend.FindLatestAuthorizationModel(ctx, storeID)
+						assert.NoError(t, err)
+					}
+				}
+			}()
+		}
+
+		var last *openfgav1.AuthorizationModel
+		for i := 0; i < 5; i++ {
+			last = newLatestTestModel()
+			require.NoError(t, backend.WriteAuthorizationModel(ctx, storeID, last))
+		}
+		close(stop)
+		readers.Wait()
+
+		// stale fills may be briefly visible mid-race, but nothing stale may survive once it settles
+		got, err := backend.FindLatestAuthorizationModel(ctx, storeID)
+		require.NoError(t, err)
+		require.Equal(t, last.GetId(), got.GetId())
+	}
 }
