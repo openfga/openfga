@@ -49,7 +49,7 @@ var (
 	_ storage.RelationshipTupleReader = (*BoundedTupleReader)(nil)
 	_ StorageInstrumentation          = (*BoundedTupleReader)(nil)
 	_ storage.TupleIterator           = (*countingTupleIterator)(nil)
-	_ adapter.Solver                  = (*boundedResolver)(nil)
+	_ adapter.Solver                  = (*boundedSolver)(nil)
 
 	concurrentReadDelayMsHistogram = promauto.NewHistogramVec(prometheus.HistogramOpts{
 		Namespace:                       build.ProjectName,
@@ -72,15 +72,15 @@ var (
 	}, []string{"operation", "method"})
 )
 
-type boundedResolver struct {
+type boundedSolver struct {
 	*BoundedTupleReader
 	adapter.Solver
 }
 
-// Resolve holds a concurrency slot for the duration of the synchronous resolve, releasing it
+// Solve holds a concurrency slot for the duration of the synchronous solve, releasing it
 // before returning. Bounding caps concurrent datastore queries, not the number of rows returned.
-func (r *boundedResolver) Solve(ctx context.Context, storeID string, subp ast.Subproblem, subjectID string, objectIDs ...string) (bool, []adapter.TupleRow, error) {
-	if err := r.bound(ctx, "Resolver"); err != nil {
+func (r *boundedSolver) Solve(ctx context.Context, storeID string, subp ast.Subproblem, subjectID string, objectIDs ...string) (bool, []adapter.TupleRow, error) {
+	if err := r.bound(ctx, "Solve"); err != nil {
 		return false, nil, err
 	}
 	defer r.done()
@@ -104,7 +104,7 @@ type BoundedTupleReader struct {
 }
 
 // NewBoundedTupleReader wraps a datastore so there are at most op.Concurrency concurrent calls to
-// Read, ReadUserTuple, ReadUsersetTuples, and Resolver.Resolve. If op.ThrottlingEnabled, calls
+// Read, ReadUserTuple, ReadUsersetTuples, and Solver.Solve. If op.ThrottlingEnabled, calls
 // beyond op.ThrottleThreshold additionally incur op.ThrottleDuration of latency.
 func NewBoundedTupleReader(wrapped storage.RelationshipTupleReader, op *Operation) *BoundedTupleReader {
 	return &BoundedTupleReader{
@@ -127,13 +127,13 @@ func (b *BoundedTupleReader) GetMetadata() Metadata {
 	}
 }
 
-// Resolver returns a concurrency-bounded Resolver, or nil if the delegate's is nil.
-func (b *BoundedTupleReader) Resolver(consistency openfgav1.ConsistencyPreference) adapter.Solver {
-	inner := b.RelationshipTupleReader.Resolver(consistency)
+// Solver returns a concurrency-bounded Solver, or nil if the delegate's is nil.
+func (b *BoundedTupleReader) Solver(consistency openfgav1.ConsistencyPreference) adapter.Solver {
+	inner := b.RelationshipTupleReader.Solver(consistency)
 	if inner == nil {
 		return nil
 	}
-	return &boundedResolver{b, inner}
+	return &boundedSolver{b, inner}
 }
 
 // ReadUserTuple tries to return one tuple that matches the provided key exactly.

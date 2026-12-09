@@ -216,63 +216,63 @@ func TestBoundedConcurrencyWrapper_Exits_Early_If_Context_Error(t *testing.T) {
 	}
 }
 
-// fakeResolver is an adapter.Solver that returns preconfigured results and records that it ran.
-type fakeResolver struct {
+// fakeSolver is an adapter.Solver that returns preconfigured results and records that it ran.
+type fakeSolver struct {
 	allowed bool
 	rows    []adapter.TupleRow
 	err     error
 	called  bool
 }
 
-func (r *fakeResolver) Solve(context.Context, string, ast.Subproblem, string, ...string) (bool, []adapter.TupleRow, error) {
+func (r *fakeSolver) Solve(context.Context, string, ast.Subproblem, string, ...string) (bool, []adapter.TupleRow, error) {
 	r.called = true
 	return r.allowed, r.rows, r.err
 }
 
-func TestBoundedTupleReaderResolver(t *testing.T) {
+func TestBoundedTupleReaderSolver(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
 	t.Run("returns nil when the delegate returns nil", func(t *testing.T) {
 		ds := mocks.NewMockOpenFGADatastore(ctrl)
-		ds.EXPECT().Resolver(openfgav1.ConsistencyPreference_UNSPECIFIED).Return(nil)
+		ds.EXPECT().Solver(openfgav1.ConsistencyPreference_UNSPECIFIED).Return(nil)
 		b := NewBoundedTupleReader(ds, &Operation{Method: apimethod.Check, Concurrency: 1})
-		require.Nil(t, b.Resolver(openfgav1.ConsistencyPreference_UNSPECIFIED))
+		require.Nil(t, b.Solver(openfgav1.ConsistencyPreference_UNSPECIFIED))
 	})
 
-	t.Run("wraps a non-nil delegate Resolver", func(t *testing.T) {
+	t.Run("wraps a non-nil delegate Solver", func(t *testing.T) {
 		ds := mocks.NewMockOpenFGADatastore(ctrl)
-		inner := &fakeResolver{}
-		ds.EXPECT().Resolver(openfgav1.ConsistencyPreference_UNSPECIFIED).Return(inner)
+		inner := &fakeSolver{}
+		ds.EXPECT().Solver(openfgav1.ConsistencyPreference_UNSPECIFIED).Return(inner)
 		b := NewBoundedTupleReader(ds, &Operation{Method: apimethod.Check, Concurrency: 1})
 
-		got := b.Resolver(openfgav1.ConsistencyPreference_UNSPECIFIED)
-		br, ok := got.(*boundedResolver)
+		got := b.Solver(openfgav1.ConsistencyPreference_UNSPECIFIED)
+		br, ok := got.(*boundedSolver)
 		require.True(t, ok)
 		require.Same(t, inner, br.Solver)
 		require.Same(t, b, br.BoundedTupleReader)
 	})
 }
 
-func TestBoundedResolverResolve(t *testing.T) {
+func TestBoundedSolverSolve(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("releases the slot when resolve returns", func(t *testing.T) {
+	t.Run("releases the slot when solve returns", func(t *testing.T) {
 		b := NewBoundedTupleReader(memory.New(), &Operation{Method: apimethod.Check, Concurrency: 1})
-		inner := &fakeResolver{allowed: true}
-		r := &boundedResolver{b, inner}
+		inner := &fakeSolver{allowed: true}
+		r := &boundedSolver{b, inner}
 
 		allowed, _, err := r.Solve(ctx, "store", ast.Subproblem{}, "anne", "1")
 		require.NoError(t, err)
 		require.True(t, allowed)
 		require.True(t, inner.called)
-		require.Empty(t, b.limiter, "slot released after Resolve returns")
+		require.Empty(t, b.limiter, "slot released after Solve returns")
 	})
 
 	t.Run("delegate error releases the slot", func(t *testing.T) {
 		wantErr := errors.New("boom")
 		b := NewBoundedTupleReader(memory.New(), &Operation{Method: apimethod.Check, Concurrency: 1})
-		r := &boundedResolver{b, &fakeResolver{err: wantErr}}
+		r := &boundedSolver{b, &fakeSolver{err: wantErr}}
 
 		_, _, err := r.Solve(ctx, "store", ast.Subproblem{}, "anne", "1")
 		require.ErrorIs(t, err, wantErr)
@@ -282,8 +282,8 @@ func TestBoundedResolverResolve(t *testing.T) {
 	t.Run("cancelled context returns error and holds no slot", func(t *testing.T) {
 		// Concurrency 0 makes the limiter send block, so only ctx.Done() is ready.
 		b := NewBoundedTupleReader(memory.New(), &Operation{Method: apimethod.Check, Concurrency: 0})
-		inner := &fakeResolver{}
-		r := &boundedResolver{b, inner}
+		inner := &fakeSolver{}
+		r := &boundedSolver{b, inner}
 		cctx, cancel := context.WithCancel(ctx)
 		cancel()
 
@@ -294,10 +294,10 @@ func TestBoundedResolverResolve(t *testing.T) {
 	})
 }
 
-func TestBoundedResolverCountsItems(t *testing.T) {
+func TestBoundedSolverCountsItems(t *testing.T) {
 	b := NewBoundedTupleReader(memory.New(), &Operation{Method: apimethod.Check, Concurrency: 1})
 	rows := []adapter.TupleRow{{ObjectID: "1"}, {ObjectID: "2"}, {ObjectID: "3"}}
-	r := &boundedResolver{b, &fakeResolver{rows: rows}}
+	r := &boundedSolver{b, &fakeSolver{rows: rows}}
 
 	_, _, err := r.Solve(context.Background(), "store", ast.Subproblem{}, "anne", "1")
 	require.NoError(t, err)

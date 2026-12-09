@@ -24,7 +24,7 @@ import (
 	"github.com/openfga/openfga/pkg/tuple"
 )
 
-// --- unit tests: weight1 against a fakeResolver -----------------------------
+// --- unit tests: weight1 against a fakeSolver -----------------------------
 
 // entryEdges returns the flattened weight-1 edges out of the entry object#relation node, as
 // ResolveUnion would forward them to the group strategy.
@@ -37,9 +37,9 @@ func entryEdges(t *testing.T, g *modelgraph.AuthorizationModelGraph, req *Reques
 	return e
 }
 
-// fakeResolver captures the Subproblem weight1 builds and returns canned results, so unit tests can
+// fakeSolver captures the Subproblem weight1 builds and returns canned results, so unit tests can
 // assert the engine's translation and logic without a datastore.
-type fakeResolver struct {
+type fakeSolver struct {
 	calls     int
 	gotSub    ast.Subproblem
 	gotSubID  string
@@ -50,7 +50,7 @@ type fakeResolver struct {
 	err     error
 }
 
-func (f *fakeResolver) Solve(_ context.Context, _ string, sub ast.Subproblem, subjectID string, objectIDs ...string) (bool, []adapter.TupleRow, error) {
+func (f *fakeSolver) Solve(_ context.Context, _ string, sub ast.Subproblem, subjectID string, objectIDs ...string) (bool, []adapter.TupleRow, error) {
 	f.calls++
 	f.gotSub, f.gotSubID, f.gotObjIDs = sub, subjectID, objectIDs
 	return f.allowed, f.rows, f.err
@@ -86,7 +86,7 @@ func directNodes(sub ast.Subproblem) []ast.RewriteNode {
 	return out
 }
 
-func TestWeightedWeight1_UnconditionedReturnsResolverResult(t *testing.T) {
+func TestWeightedWeight1_UnconditionedReturnsSolverResult(t *testing.T) {
 	g := mustGraph(t, `
 		model
 			schema 1.1
@@ -96,7 +96,7 @@ func TestWeightedWeight1_UnconditionedReturnsResolverResult(t *testing.T) {
 				define viewer: [user]`)
 
 	t.Run("granted", func(t *testing.T) {
-		f := &fakeResolver{allowed: true}
+		f := &fakeSolver{allowed: true}
 		allowed, err := runWeight1(t, g, f)
 		require.NoError(t, err)
 		require.True(t, allowed)
@@ -105,16 +105,16 @@ func TestWeightedWeight1_UnconditionedReturnsResolverResult(t *testing.T) {
 		require.Equal(t, []string{"1"}, f.gotObjIDs)
 	})
 	t.Run("denied", func(t *testing.T) {
-		f := &fakeResolver{allowed: false}
+		f := &fakeSolver{allowed: false}
 		allowed, err := runWeight1(t, g, f)
 		require.NoError(t, err)
 		require.False(t, allowed)
 	})
 }
 
-// TestWeightedWeight1_ContextualShortCircuitSkipsResolve pins that a contextual tuple deciding the check
-// short-circuits before any resolver round-trip.
-func TestWeightedWeight1_ContextualShortCircuitSkipsResolve(t *testing.T) {
+// TestWeightedWeight1_ContextualShortCircuitSkipsSolve pins that a contextual tuple deciding the check
+// short-circuits before any solver round-trip.
+func TestWeightedWeight1_ContextualShortCircuitSkipsSolve(t *testing.T) {
 	g := mustGraph(t, `
 		model
 			schema 1.1
@@ -123,12 +123,12 @@ func TestWeightedWeight1_ContextualShortCircuitSkipsResolve(t *testing.T) {
 			relations
 				define viewer: [user]`)
 
-	f := &fakeResolver{}
+	f := &fakeSolver{}
 	ct := tuple.NewTupleKey("document:1", "viewer", "user:alice")
 	allowed, err := runWeight1(t, g, f, ct)
 	require.NoError(t, err)
 	require.True(t, allowed)
-	require.Zero(t, f.calls, "resolver must not be called when a contextual tuple decides the check")
+	require.Zero(t, f.calls, "solver must not be called when a contextual tuple decides the check")
 }
 
 // TestWeightedWeight1_SubproblemWildcardEncoding pins that [user, user:*] forwards sibling leaves whose
@@ -142,7 +142,7 @@ func TestWeightedWeight1_SubproblemWildcardEncoding(t *testing.T) {
 			relations
 				define viewer: [user, user:*]`)
 
-	f := &fakeResolver{allowed: true}
+	f := &fakeSolver{allowed: true}
 	_, err := runWeight1(t, g, f)
 	require.NoError(t, err)
 	require.Equal(t, 1, f.calls)
@@ -167,7 +167,7 @@ func TestWeightedWeight1_SubproblemConditionPerLeaf(t *testing.T) {
 				define viewer: [user with cond]
 		condition cond(x: int) { x > 0 }`)
 
-	f := &fakeResolver{} // no rows -> conditioned re-walk finds nothing -> denied
+	f := &fakeSolver{} // no rows -> conditioned re-walk finds nothing -> denied
 	allowed, err := runWeight1(t, g, f)
 	require.NoError(t, err)
 	require.False(t, allowed)
@@ -178,8 +178,8 @@ func TestWeightedWeight1_SubproblemConditionPerLeaf(t *testing.T) {
 	require.Equal(t, "cond", leaves[0].Condition)
 }
 
-// TestWeightedWeight1_ResolverErrorPropagates pins that a resolver error surfaces unchanged.
-func TestWeightedWeight1_ResolverErrorPropagates(t *testing.T) {
+// TestWeightedWeight1_SolverErrorPropagates pins that a solver error surfaces unchanged.
+func TestWeightedWeight1_SolverErrorPropagates(t *testing.T) {
 	g := mustGraph(t, `
 		model
 			schema 1.1
@@ -189,7 +189,7 @@ func TestWeightedWeight1_ResolverErrorPropagates(t *testing.T) {
 				define viewer: [user]`)
 
 	boom := errors.New("boom")
-	f := &fakeResolver{err: boom}
+	f := &fakeSolver{err: boom}
 	_, err := runWeight1(t, g, f)
 	require.ErrorIs(t, err, boom)
 }
@@ -283,7 +283,7 @@ func (e *sqliteEnv) run(t *testing.T, g *modelgraph.AuthorizationModelGraph, tup
 
 	s := NewWeighted(g, e.ds)
 	edges := entryEdges(t, g, req, object, relation)
-	res, err := s.weight1(ctx, req, e.ds.Resolver(req.GetConsistency()), edges, graph.UnionOperator)
+	res, err := s.weight1(ctx, req, e.ds.Solver(req.GetConsistency()), edges, graph.UnionOperator)
 	require.NoError(t, err)
 	return res.GetAllowed()
 }

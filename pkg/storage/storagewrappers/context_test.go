@@ -16,16 +16,16 @@ import (
 	"github.com/openfga/openfga/pkg/storage/adapter/ast"
 )
 
-// recordingResolver is an adapter.Solver that records the context passed to Solve.
-type recordingResolver struct {
+// recordingSolver is an adapter.Solver that records the context passed to Solve.
+type recordingSolver struct {
 	ctx  context.Context
 	rows []adapter.TupleRow
 	err  error
-	// during runs inside Resolve, before it returns.
+	// during runs inside Solve, before it returns.
 	during func()
 }
 
-func (r *recordingResolver) Solve(ctx context.Context, _ string, _ ast.Subproblem, _ string, _ ...string) (bool, []adapter.TupleRow, error) {
+func (r *recordingSolver) Solve(ctx context.Context, _ string, _ ast.Subproblem, _ string, _ ...string) (bool, []adapter.TupleRow, error) {
 	r.ctx = ctx
 	if r.during != nil {
 		r.during()
@@ -33,48 +33,48 @@ func (r *recordingResolver) Solve(ctx context.Context, _ string, _ ast.Subproble
 	return len(r.rows) > 0, r.rows, r.err
 }
 
-func TestContextTracerWrapperResolver(t *testing.T) {
+func TestContextTracerWrapperSolver(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
 
 	t.Run("returns nil when the delegate returns nil", func(t *testing.T) {
 		ds := mocks.NewMockOpenFGADatastore(ctrl)
-		ds.EXPECT().Resolver(openfgav1.ConsistencyPreference_UNSPECIFIED).Return(nil)
+		ds.EXPECT().Solver(openfgav1.ConsistencyPreference_UNSPECIFIED).Return(nil)
 		w := NewContextWrapper(ds)
-		require.Nil(t, w.Resolver(openfgav1.ConsistencyPreference_UNSPECIFIED))
+		require.Nil(t, w.Solver(openfgav1.ConsistencyPreference_UNSPECIFIED))
 	})
 
-	t.Run("wraps a non-nil delegate Resolver", func(t *testing.T) {
+	t.Run("wraps a non-nil delegate Solver", func(t *testing.T) {
 		ds := mocks.NewMockOpenFGADatastore(ctrl)
-		inner := &recordingResolver{}
-		ds.EXPECT().Resolver(openfgav1.ConsistencyPreference_HIGHER_CONSISTENCY).Return(inner)
+		inner := &recordingSolver{}
+		ds.EXPECT().Solver(openfgav1.ConsistencyPreference_HIGHER_CONSISTENCY).Return(inner)
 		w := NewContextWrapper(ds)
 
-		got := w.Resolver(openfgav1.ConsistencyPreference_HIGHER_CONSISTENCY)
-		cr, ok := got.(*contextResolver)
+		got := w.Solver(openfgav1.ConsistencyPreference_HIGHER_CONSISTENCY)
+		cr, ok := got.(*contextSolver)
 		require.True(t, ok)
 		require.Same(t, inner, cr.Solver)
 	})
 }
 
-func TestContextResolverResolve(t *testing.T) {
+func TestContextSolverSolve(t *testing.T) {
 	t.Run("passes results and errors through", func(t *testing.T) {
 		rows := []adapter.TupleRow{{ObjectID: "1"}}
-		r := &contextResolver{Solver: &recordingResolver{rows: rows}}
+		r := &contextSolver{Solver: &recordingSolver{rows: rows}}
 		ok, got, err := r.Solve(context.Background(), "store", ast.Subproblem{}, "user:a")
 		require.NoError(t, err)
 		require.True(t, ok)
 		require.Equal(t, rows, got)
 
 		wantErr := errors.New("boom")
-		r = &contextResolver{Solver: &recordingResolver{err: wantErr}}
+		r = &contextSolver{Solver: &recordingSolver{err: wantErr}}
 		_, _, err = r.Solve(context.Background(), "store", ast.Subproblem{}, "user:a")
 		require.ErrorIs(t, err, wantErr)
 	})
 
-	t.Run("no request deadline means no resolve deadline", func(t *testing.T) {
-		inner := &recordingResolver{}
-		r := &contextResolver{Solver: inner}
+	t.Run("no request deadline means no solve deadline", func(t *testing.T) {
+		inner := &recordingSolver{}
+		r := &contextSolver{Solver: inner}
 
 		_, _, err := r.Solve(context.Background(), "store", ast.Subproblem{}, "user:a")
 		require.NoError(t, err)
@@ -87,15 +87,15 @@ func TestContextResolverResolve(t *testing.T) {
 		defer cancel()
 		want, _ := ctx.Deadline()
 
-		inner := &recordingResolver{}
+		inner := &recordingSolver{}
 		inner.during = func() {
 			select {
 			case <-inner.ctx.Done():
 			case <-time.After(time.Second):
-				t.Error("resolve context was not cancelled at the request deadline")
+				t.Error("solve context was not cancelled at the request deadline")
 			}
 		}
-		r := &contextResolver{Solver: inner}
+		r := &contextSolver{Solver: inner}
 
 		_, _, err := r.Solve(ctx, "store", ast.Subproblem{}, "user:a")
 		require.NoError(t, err)
@@ -119,13 +119,13 @@ func TestContextResolverResolve(t *testing.T) {
 				ctx, cancel := newCtx()
 				defer cancel()
 
-				inner := &recordingResolver{}
+				inner := &recordingSolver{}
 				var errDuring error
 				inner.during = func() {
 					cancel()
 					errDuring = inner.ctx.Err()
 				}
-				r := &contextResolver{Solver: inner}
+				r := &contextSolver{Solver: inner}
 
 				_, _, err := r.Solve(ctx, "store", ast.Subproblem{}, "user:a")
 				require.NoError(t, err)
@@ -134,9 +134,9 @@ func TestContextResolverResolve(t *testing.T) {
 		}
 	})
 
-	t.Run("resolve context is released after Resolve returns", func(t *testing.T) {
-		inner := &recordingResolver{}
-		r := &contextResolver{Solver: inner}
+	t.Run("solve context is released after Solve returns", func(t *testing.T) {
+		inner := &recordingSolver{}
+		r := &contextSolver{Solver: inner}
 
 		_, _, err := r.Solve(context.Background(), "store", ast.Subproblem{}, "user:a")
 		require.NoError(t, err)
@@ -145,8 +145,8 @@ func TestContextResolverResolve(t *testing.T) {
 
 	t.Run("context values are preserved", func(t *testing.T) {
 		type key struct{}
-		inner := &recordingResolver{}
-		r := &contextResolver{Solver: inner}
+		inner := &recordingSolver{}
+		r := &contextSolver{Solver: inner}
 
 		ctx := context.WithValue(context.Background(), key{}, "v")
 		_, _, err := r.Solve(ctx, "store", ast.Subproblem{}, "user:a")

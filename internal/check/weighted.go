@@ -37,11 +37,11 @@ func NewWeighted(model *modelgraph.AuthorizationModelGraph, datastore storage.Re
 }
 
 // ExecuteOperator resolves a weight-1 group by applying the group's Operator to its Edges in a
-// single resolver round-trip.
+// single solver round-trip.
 func (s *WeightedStrategy) ExecuteOperator(ctx context.Context, req *Request, edge *LogicalEdge) (*Response, error) {
 	switch edge.Operator {
 	case graph.UnionOperator, graph.IntersectionOperator, graph.ExclusionOperator:
-		return s.weight1(ctx, req, s.datastore.Resolver(req.GetConsistency()), edge.Edges, edge.Operator)
+		return s.weight1(ctx, req, s.datastore.Solver(req.GetConsistency()), edge.Edges, edge.Operator)
 	default:
 		return nil, ErrPanicRequest
 	}
@@ -87,9 +87,9 @@ type branchResult struct {
 // row-matching evaluator on the conditioned path.
 type leafEvaluator func(ctx context.Context, l leaf) (branchResult, error)
 
-// weight1 resolves a group of weight-1 edges in a single resolver round-trip. When conditions are
+// weight1 resolves a group of weight-1 edges in a single solver round-trip. When conditions are
 // encountered, the candidate rows are gathered and conditions are evaluated in-app.
-func (s *WeightedStrategy) weight1(ctx context.Context, req *Request, resolver adapter.Solver, edges []*graph.WeightedAuthorizationModelEdge, operation string) (resp *Response, err error) {
+func (s *WeightedStrategy) weight1(ctx context.Context, req *Request, solver adapter.Solver, edges []*graph.WeightedAuthorizationModelEdge, operation string) (resp *Response, err error) {
 	ctx, span := tracer.Start(ctx, "weighted.weight1", trace.WithAttributes(
 		attribute.String("tuple_key", req.GetTupleString()),
 		attribute.String("operation", operation),
@@ -107,7 +107,7 @@ func (s *WeightedStrategy) weight1(ctx context.Context, req *Request, resolver a
 		}
 	}()
 
-	if resolver == nil {
+	if solver == nil {
 		return nil, ErrPanicRequest
 	}
 
@@ -150,7 +150,7 @@ func (s *WeightedStrategy) weight1(ctx context.Context, req *Request, resolver a
 		Weight:        1,
 		HasConditions: w.conditioned,
 	}
-	allowed, rows, err := resolver.Solve(ctx, req.GetStoreID(), subp, w.subjID, w.objectID)
+	allowed, rows, err := solver.Solve(ctx, req.GetStoreID(), subp, w.subjID, w.objectID)
 	if err != nil {
 		return nil, err
 	}

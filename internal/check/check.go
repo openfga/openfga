@@ -429,10 +429,10 @@ func weightOnePlanDecided(ctx context.Context, req *Request) bool {
 
 // canGroupWeightOne reports whether group LogicalEdges can be built. Groups only exist to feed the
 // weighted strategy, so they are built only when that strategy is enabled and the datastore exposes a
-// resolver, and never inside an already-decided weight-1 plan.
+// solver, and never inside an already-decided weight-1 plan.
 func (r *Resolver) canGroupWeightOne(ctx context.Context, req *Request) bool {
 	return r.weightedOptimizationsEnabled &&
-		r.datastore.Resolver(req.GetConsistency()) != nil &&
+		r.datastore.Solver(req.GetConsistency()) != nil &&
 		!weightOnePlanDecided(ctx, req)
 }
 
@@ -1032,7 +1032,7 @@ func (r *Resolver) ResolveLogicalEdge(ctx context.Context, req *Request, logical
 
 	// With weighted optimizations disabled the planner is skipped entirely and the default strategy
 	// resolves the whole weight-1 subtree.
-	if !r.weightedOptimizationsEnabled || r.datastore.Resolver(req.GetConsistency()) == nil {
+	if !r.weightedOptimizationsEnabled || r.datastore.Solver(req.GetConsistency()) == nil {
 		return r.groupStrategies[DefaultStrategyName].ExecuteOperator(ctx, req, logicalEdge)
 	}
 

@@ -31,31 +31,31 @@ func (c *ContextTracerWrapper) Close() {
 	c.OpenFGADatastore.Close()
 }
 
-// Resolver see [storage.RelationshipTupleReader].Resolver.
-func (c *ContextTracerWrapper) Resolver(consistency openfgav1.ConsistencyPreference) adapter.Solver {
-	inner := c.OpenFGADatastore.Resolver(consistency)
+// Solver see [storage.RelationshipTupleReader].Solver.
+func (c *ContextTracerWrapper) Solver(consistency openfgav1.ConsistencyPreference) adapter.Solver {
+	inner := c.OpenFGADatastore.Solver(consistency)
 	if inner == nil {
 		return nil
 	}
-	return &contextResolver{Solver: inner}
+	return &contextSolver{Solver: inner}
 }
 
-type contextResolver struct {
+type contextSolver struct {
 	adapter.Solver
 }
 
 // Solve runs the delegate with a context that ignores the request's cancellation but keeps its deadline.
-func (r *contextResolver) Solve(ctx context.Context, storeID string, subp ast.Subproblem, subjectID string, objectIDs ...string) (bool, []adapter.TupleRow, error) {
-	var resolveCtx context.Context
+func (r *contextSolver) Solve(ctx context.Context, storeID string, subp ast.Subproblem, subjectID string, objectIDs ...string) (bool, []adapter.TupleRow, error) {
+	var solveCtx context.Context
 	var cancel context.CancelFunc
 	if deadline, ok := ctx.Deadline(); ok {
-		resolveCtx, cancel = context.WithDeadline(context.WithoutCancel(ctx), deadline)
+		solveCtx, cancel = context.WithDeadline(context.WithoutCancel(ctx), deadline)
 	} else {
-		resolveCtx, cancel = context.WithCancel(context.WithoutCancel(ctx))
+		solveCtx, cancel = context.WithCancel(context.WithoutCancel(ctx))
 	}
 	defer cancel()
 
-	return r.Solver.Solve(resolveCtx, storeID, subp, subjectID, objectIDs...)
+	return r.Solver.Solve(solveCtx, storeID, subp, subjectID, objectIDs...)
 }
 
 // Read see [storage.RelationshipTupleReader.ReadUserTuple].
