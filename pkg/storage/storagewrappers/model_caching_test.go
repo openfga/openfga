@@ -420,10 +420,6 @@ func TestFindLatestAuthorizationModelWithLatestModelTTL(t *testing.T) {
 		storeA, storeB := ulid.Make().String(), ulid.Make().String()
 		m1, mB := newLatestTestModel(), newLatestTestModel()
 		inner, backend := newLatestTestBackend(t, time.Minute)
-		for i := 0; backend.shardFor(storeA) == backend.shardFor(storeB); i++ {
-			require.Less(t, i, 1000, "could not find two stores in different shards")
-			storeB = ulid.Make().String()
-		}
 		started, release := make(chan struct{}), make(chan struct{})
 		inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeA).Times(1).DoAndReturn(
 			func(context.Context, string) (*openfgav1.AuthorizationModel, error) {

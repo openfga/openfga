@@ -35,26 +35,22 @@ type cachedOpenFGADatastore struct {
 
 	latestModelTTL time.Duration
 
-	// Fixed-size and keyed by hash, so memory is bounded and unrelated stores rarely share a shard.
-	genShards [latestGenShardCount]latestGenShard
+	// Entries are never evicted: one small entry per store that has had a lookup miss or a write.
+	storeGens sync.Map // storeID -> *storeGen
 }
 
-const latestGenShardCount = 64
-
-// latestGenShard's mu makes a lookup's generation check and cache Sets atomic with a write's invalidation.
-type latestGenShard struct {
+// storeGen's mu makes a lookup's generation check and cache Sets atomic with a write's invalidation of the same store.
+type storeGen struct {
 	mu  sync.Mutex
 	gen uint64
 }
 
-// shardFor maps a store to its generation shard (FNV-1a).
-func (c *cachedOpenFGADatastore) shardFor(storeID string) *latestGenShard {
-	h := uint32(2166136261)
-	for i := 0; i < len(storeID); i++ {
-		h ^= uint32(storeID[i])
-		h *= 16777619
+func (c *cachedOpenFGADatastore) storeGenFor(storeID string) *storeGen {
+	if g, ok := c.storeGens.Load(storeID); ok {
+		return g.(*storeGen)
 	}
-	return &c.genShards[h%latestGenShardCount]
+	g, _ := c.storeGens.LoadOrStore(storeID, &storeGen{})
+	return g.(*storeGen)
 }
 
 // CachedOpenFGADatastoreOption configures [NewCachedOpenFGADatastore].
@@ -171,10 +167,10 @@ func (c *cachedOpenFGADatastore) FindLatestAuthorizationModel(ctx context.Contex
 			return model, nil
 		}
 
-		shard := c.shardFor(storeID)
-		shard.mu.Lock()
-		gen := shard.gen
-		shard.mu.Unlock()
+		sg := c.storeGenFor(storeID)
+		sg.mu.Lock()
+		gen := sg.gen
+		sg.mu.Unlock()
 
 		model, err := c.OpenFGADatastore.FindLatestAuthorizationModel(ctx, storeID)
 		if err != nil {
@@ -184,13 +180,13 @@ func (c *cachedOpenFGADatastore) FindLatestAuthorizationModel(ctx context.Contex
 
 		// A write that landed during the lookup bumped gen; caching this result would resurrect the previous model.
 		// Zero-type models are skipped because ReadAuthorizationModel must return ErrNotFound for them.
-		shard.mu.Lock()
-		if shard.gen == gen && len(model.GetTypeDefinitions()) > 0 {
+		sg.mu.Lock()
+		if sg.gen == gen && len(model.GetTypeDefinitions()) > 0 {
 			entry := &cachedAuthorizationModel{model}
 			c.cache.Set(LatestModelCacheKey(storeID), entry, c.latestModelTTL)
 			c.cache.Set(ModelCacheKey(storeID, model.GetId()), entry, ttl)
 		}
-		shard.mu.Unlock()
+		sg.mu.Unlock()
 		return model, nil
 	})
 	if err != nil {
@@ -205,11 +201,11 @@ func (c *cachedOpenFGADatastore) WriteAuthorizationModel(ctx context.Context, st
 
 	if c.latestModelTTL > 0 {
 		// Invalidate even on error: a write can commit and still return one (e.g. timeout after commit).
-		shard := c.shardFor(storeID)
-		shard.mu.Lock()
-		shard.gen++
+		sg := c.storeGenFor(storeID)
+		sg.mu.Lock()
+		sg.gen++
 		c.cache.Delete(LatestModelCacheKey(storeID))
-		shard.mu.Unlock()
+		sg.mu.Unlock()
 		// Callers arriving after the write must not join a lookup that started before it.
 		c.lookupGroup.Forget("FindLatestAuthorizationModel:" + storeID)
 	}
