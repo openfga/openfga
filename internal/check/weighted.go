@@ -3,8 +3,6 @@ package check
 import (
 	"context"
 	"slices"
-	"strconv"
-	"strings"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -41,7 +39,7 @@ func NewWeighted(model *modelgraph.AuthorizationModelGraph, datastore storage.Re
 func (s *WeightedStrategy) ExecuteOperator(ctx context.Context, req *Request, edge *LogicalEdge) (*Response, error) {
 	switch edge.Operator {
 	case graph.UnionOperator, graph.IntersectionOperator, graph.ExclusionOperator:
-		return s.weight1(ctx, req, s.datastore.Solver(req.GetConsistency()), edge.Edges, edge.Operator)
+		return s.weight1(ctx, req, s.datastore.Solver(req.GetConsistency()), edge)
 	default:
 		return nil, ErrPanicRequest
 	}
@@ -87,12 +85,26 @@ type branchResult struct {
 // row-matching evaluator on the conditioned path.
 type leafEvaluator func(ctx context.Context, l leaf) (branchResult, error)
 
+// joinOp is the boolean profile of a set operator: the child state that decides the whole join, the
+// identity returned when no child needs a read, and the rewrite kind of the wrapper node. Union and
+// intersection are duals.
+type joinOp struct {
+	kind         ast.RewriteKind
+	shortCircuit branchState
+	identity     branchState
+}
+
+var (
+	unionJoin        = joinOp{ast.RewriteUnion, branchTrue, branchFalse}
+	intersectionJoin = joinOp{ast.RewriteIntersection, branchFalse, branchTrue}
+)
+
 // weight1 resolves a group of weight-1 edges in a single solver round-trip. When conditions are
 // encountered, the candidate rows are gathered and conditions are evaluated in-app.
-func (s *WeightedStrategy) weight1(ctx context.Context, req *Request, solver adapter.Solver, edges []*graph.WeightedAuthorizationModelEdge, operation string) (resp *Response, err error) {
+func (s *WeightedStrategy) weight1(ctx context.Context, req *Request, solver adapter.Solver, edge *LogicalEdge) (resp *Response, err error) {
 	ctx, span := tracer.Start(ctx, "weighted.weight1", trace.WithAttributes(
 		attribute.String("tuple_key", req.GetTupleString()),
-		attribute.String("operation", operation),
+		attribute.String("operation", edge.Operator),
 		attribute.Bool("allowed", false),
 	))
 	defer span.End()
@@ -125,7 +137,8 @@ func (s *WeightedStrategy) weight1(ctx context.Context, req *Request, solver ada
 
 	// Branches decided without a read (e.g. by contextual tuples) are short-circuited, so only
 	// leaves that need a read contribute to the rewrite tree.
-	res, err := w.evaluateSubtree(ctx, edges, operation, w.evaluateLeaf)
+	w.evalLeaf = w.evaluateLeaf
+	res, err := w.evaluateSubtree(ctx, edge.Edges, edge.Operator)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +176,7 @@ func (s *WeightedStrategy) weight1(ctx context.Context, req *Request, solver ada
 	}
 
 	span.SetAttributes(attribute.String("query_path", "conditioned"))
-	return w.evalConditioned(ctx, edges, operation, rows)
+	return w.evalConditioned(ctx, edge, rows)
 }
 
 // walker carries the per-request state shared by the subtree traversals.
@@ -180,6 +193,10 @@ type walker struct {
 	subjType   string
 	subjID     string
 	subjRel    string
+
+	// evalLeaf decides a leaf for the pass in flight (evaluateLeaf first, a row-matching evaluator on
+	// the conditioned re-walk); it is set once before each pass.
+	evalLeaf leafEvaluator
 
 	// conditioned is set when a surviving leaf admits a named condition, selecting that query path.
 	conditioned  bool
@@ -228,70 +245,36 @@ func (w *walker) leafNode(l leaf) *rwNode {
 	return &rwNode{kind: ast.RewriteUnion, children: children}
 }
 
-// flatten serializes the rewrite tree into a Subproblem arena, interning structurally identical
-// nodes to one slot (so the arena is a DAG: a leaf reached by two paths is stored once). The root
-// is at index 0 and every child's index is greater than its parent's.
+// flatten serializes the rewrite tree into a Subproblem arena via post-order DFS: children are
+// appended before their parent, so a parent's child indices are known when its node is written and
+// need no back-patching. Index 0 is reserved for the root (the adapter enters there); every other
+// node lands after its children.
 func flatten(root *rwNode) []ast.RewriteNode {
-	// Children must be interned before their parent's key can be computed, so this builds
-	// bottom-up: nodes are appended in post-order (children before parents, root last). The final
-	// reversal below flips that into the root-at-0, parents-before-children ordering.
-	var out []ast.RewriteNode
-	memo := make(map[string]int32)
+	out := make([]ast.RewriteNode, 1, 8) // index 0 is reserved for the root
 	var visit func(n *rwNode) int32
 	visit = func(n *rwNode) int32 {
 		children := make([]int32, len(n.children))
 		for i, c := range n.children {
 			children[i] = visit(c)
 		}
-		key := rewriteKey(n, children)
-		if idx, ok := memo[key]; ok {
-			return idx
-		}
-		idx := int32(len(out))
-		out = append(out, ast.RewriteNode{
+		node := ast.RewriteNode{
 			Kind:            n.kind,
 			Relation:        n.relation,
 			SubjectType:     n.subjType,
 			SubjectRelation: n.subjRel,
 			Condition:       n.cond,
 			Children:        children,
-		})
-		memo[key] = idx
+		}
+		if n == root {
+			out[0] = node
+			return 0
+		}
+		idx := int32(len(out))
+		out = append(out, node)
 		return idx
 	}
 	visit(root)
-
-	// The root is appended last (it strictly contains every descendant, so it never interns). Map
-	// post-order index i to len-1-i: the root lands at 0 and, because a child always precedes its
-	// parents in post-order, every child's new index exceeds its parents'.
-	last := int32(len(out)) - 1
-	reversed := make([]ast.RewriteNode, len(out))
-	for i := range out {
-		node := out[i]
-		remapped := make([]int32, len(node.Children))
-		for j, c := range node.Children {
-			remapped[j] = last - c
-		}
-		node.Children = remapped
-		reversed[last-int32(i)] = node
-	}
-	return reversed
-}
-
-// rewriteKey is the interning identity of a node: its fields plus its already-interned child
-// indices. Two nodes share a slot only when this key matches.
-func rewriteKey(n *rwNode, children []int32) string {
-	var b strings.Builder
-	b.WriteByte(byte(n.kind))
-	for _, s := range [...]string{n.relation, n.subjType, n.subjRel, n.cond} {
-		b.WriteByte(0)
-		b.WriteString(s)
-	}
-	for _, c := range children {
-		b.WriteByte(0)
-		b.WriteString(strconv.Itoa(int(c)))
-	}
-	return b.String()
+	return out
 }
 
 // pruned reports whether an edge can't reach the request's subject, mirroring FlattenNode.
@@ -306,42 +289,14 @@ func (w *walker) pruned(edge *graph.WeightedAuthorizationModelEdge) bool {
 }
 
 // evaluateSubtree combines edges under operation with short-circuiting, delegating leaves to
-// evalLeaf. On the first pass the surviving leaves are assembled into a rewrite tree; on the
+// w.evalLeaf. On the first pass the surviving leaves are assembled into a rewrite tree; on the
 // conditioned re-walk every leaf is decided, so no tree is built.
-func (w *walker) evaluateSubtree(ctx context.Context, edges []*graph.WeightedAuthorizationModelEdge, operation string, evalLeaf leafEvaluator) (branchResult, error) {
+func (w *walker) evaluateSubtree(ctx context.Context, edges []*graph.WeightedAuthorizationModelEdge, operation string) (branchResult, error) {
 	switch operation {
 	case graph.UnionOperator:
-		var children []*rwNode
-		for _, edge := range edges {
-			r, err := w.evaluateEdge(ctx, edge, evalLeaf)
-			if err != nil {
-				return branchResult{}, err
-			}
-			switch r.state {
-			case branchTrue:
-				return branchResult{state: branchTrue}, nil
-			case branchNeedsQuery:
-				children = append(children, r.node)
-			default: // branchFalse contributes nothing to a union.
-			}
-		}
-		return combine(ast.RewriteUnion, children, branchFalse), nil
+		return w.evaluateJoin(ctx, edges, unionJoin)
 	case graph.IntersectionOperator:
-		var children []*rwNode
-		for _, edge := range edges {
-			r, err := w.evaluateEdge(ctx, edge, evalLeaf)
-			if err != nil {
-				return branchResult{}, err
-			}
-			switch r.state {
-			case branchFalse:
-				return branchResult{state: branchFalse}, nil
-			case branchNeedsQuery:
-				children = append(children, r.node)
-			default: // branchTrue contributes nothing to an intersection.
-			}
-		}
-		return combine(ast.RewriteIntersection, children, branchTrue), nil
+		return w.evaluateJoin(ctx, edges, intersectionJoin)
 	case graph.ExclusionOperator:
 		if w.subjIsWildcard {
 			return branchResult{}, ErrWildcardInvalidRequest
@@ -354,14 +309,14 @@ func (w *walker) evaluateSubtree(ctx context.Context, edges []*graph.WeightedAut
 				return branchResult{}, ErrUsersetInvalidRequest
 			}
 		}
-		base, err := w.evaluateEdge(ctx, edges[0], evalLeaf)
+		base, err := w.evaluateEdge(ctx, edges[0])
 		if err != nil {
 			return branchResult{}, err
 		}
 		if base.state == branchFalse {
 			return branchResult{state: branchFalse}, nil
 		}
-		subtract, err := w.evaluateEdge(ctx, edges[1], evalLeaf)
+		subtract, err := w.evaluateEdge(ctx, edges[1])
 		if err != nil {
 			return branchResult{}, err
 		}
@@ -386,36 +341,51 @@ func (w *walker) evaluateSubtree(ctx context.Context, edges []*graph.WeightedAut
 	}
 }
 
-// combine folds a set operator's surviving children: none yields the identity state, one is
-// returned directly (no redundant wrapper), more are wrapped in a kind node.
-func combine(kind ast.RewriteKind, children []*rwNode, identity branchState) branchResult {
+// evaluateJoin folds a union or intersection (duals parameterized by shortCircuit/identity): a child
+// in the shortCircuit state decides the whole join, a child needing a read is kept, and a child in
+// the identity state contributes nothing. With no kept children the join collapses to its identity;
+// with one it needs no wrapper; with more it becomes a kind node.
+func (w *walker) evaluateJoin(ctx context.Context, edges []*graph.WeightedAuthorizationModelEdge, op joinOp) (branchResult, error) {
+	var children []*rwNode
+	for _, edge := range edges {
+		r, err := w.evaluateEdge(ctx, edge)
+		if err != nil {
+			return branchResult{}, err
+		}
+		switch r.state {
+		case op.shortCircuit:
+			return branchResult{state: op.shortCircuit}, nil
+		case branchNeedsQuery:
+			children = append(children, r.node)
+		}
+	}
 	switch len(children) {
 	case 0:
-		return branchResult{state: identity}
+		return branchResult{state: op.identity}, nil
 	case 1:
-		return branchResult{state: branchNeedsQuery, node: children[0]}
+		return branchResult{state: branchNeedsQuery, node: children[0]}, nil
 	default:
-		return branchResult{state: branchNeedsQuery, node: &rwNode{kind: kind, children: children}}
+		return branchResult{state: branchNeedsQuery, node: &rwNode{kind: op.kind, children: children}}, nil
 	}
 }
 
-func (w *walker) evaluateEdge(ctx context.Context, edge *graph.WeightedAuthorizationModelEdge, evalLeaf leafEvaluator) (branchResult, error) {
+func (w *walker) evaluateEdge(ctx context.Context, edge *graph.WeightedAuthorizationModelEdge) (branchResult, error) {
 	if w.pruned(edge) {
 		return branchResult{state: branchFalse}, nil
 	}
 	switch edge.GetEdgeType() {
 	case graph.DirectEdge:
 		// A direct edge always terminates at a type node, which is a weight-1 leaf.
-		return evalLeaf(ctx, w.leafFrom(edge))
+		return w.evalLeaf(ctx, w.leafFrom(edge))
 	case graph.ComputedEdge, graph.DirectLogicalEdge, graph.TTULogicalEdge, graph.RewriteEdge:
-		return w.evaluateNode(ctx, edge.GetTo(), evalLeaf)
+		return w.evaluateNode(ctx, edge.GetTo())
 	default:
 		return branchResult{}, ErrPanicRequest
 	}
 }
 
 // evaluateNode combines a node's edges by its operator, or by union for a non-operator node.
-func (w *walker) evaluateNode(ctx context.Context, node *graph.WeightedAuthorizationModelNode, evalLeaf leafEvaluator) (branchResult, error) {
+func (w *walker) evaluateNode(ctx context.Context, node *graph.WeightedAuthorizationModelNode) (branchResult, error) {
 	edges, ok := w.model.GetEdgesFromNode(node)
 	if !ok {
 		return branchResult{}, ErrPanicRequest
@@ -424,7 +394,7 @@ func (w *walker) evaluateNode(ctx context.Context, node *graph.WeightedAuthoriza
 	if node.GetNodeType() == graph.OperatorNode {
 		operation = node.GetLabel()
 	}
-	return w.evaluateSubtree(ctx, edges, operation, evalLeaf)
+	return w.evaluateSubtree(ctx, edges, operation)
 }
 
 // evaluateLeaf is the first-pass evaluator. A matching contextual tuple overrides stored tuples; a
@@ -478,8 +448,8 @@ func (w *walker) contextLeafSatisfied(ctx context.Context, l leaf) (satisfied, m
 }
 
 // evalConditioned re-walks the subtree against the returned rows, evaluating conditions in-app.
-func (w *walker) evalConditioned(ctx context.Context, edges []*graph.WeightedAuthorizationModelEdge, operation string, rows []adapter.TupleRow) (*Response, error) {
-	evalLeaf := func(ctx context.Context, l leaf) (branchResult, error) {
+func (w *walker) evalConditioned(ctx context.Context, edge *LogicalEdge, rows []adapter.TupleRow) (*Response, error) {
+	w.evalLeaf = func(ctx context.Context, l leaf) (branchResult, error) {
 		ok, err := w.conditionedLeafSatisfied(ctx, l, rows)
 		if err != nil {
 			return branchResult{}, err
@@ -489,7 +459,7 @@ func (w *walker) evalConditioned(ctx context.Context, edges []*graph.WeightedAut
 		}
 		return branchResult{state: branchFalse}, nil
 	}
-	res, err := w.evaluateSubtree(ctx, edges, operation, evalLeaf)
+	res, err := w.evaluateSubtree(ctx, edge.Edges, edge.Operator)
 	if err != nil {
 		return nil, err
 	}

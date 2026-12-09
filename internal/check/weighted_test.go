@@ -68,7 +68,7 @@ func runWeight1(t *testing.T, g *modelgraph.AuthorizationModelGraph, r adapter.S
 		ContextualTuples: ctxTuples,
 	})
 	require.NoError(t, err)
-	res, err := NewWeighted(g, nil).weight1(context.Background(), req, r, entryEdges(t, g, req, object, relation), graph.UnionOperator)
+	res, err := NewWeighted(g, nil).weight1(context.Background(), req, r, &LogicalEdge{Edges: entryEdges(t, g, req, object, relation), Operator: graph.UnionOperator})
 	if err != nil {
 		return false, err
 	}
@@ -194,52 +194,42 @@ func TestWeightedWeight1_SolverErrorPropagates(t *testing.T) {
 	require.ErrorIs(t, err, boom)
 }
 
-// TestFlattenInternsIdenticalNodes pins that structurally identical nodes collapse to one slot: the
-// arena is a DAG, the root is at index 0, and every child's index exceeds its parents'.
-func TestFlattenInternsIdenticalNodes(t *testing.T) {
-	rel3 := &rwNode{kind: ast.RewriteComputed, relation: "rel3", subjType: "user"}
-	// (rel3 OR rel5) BUT NOT (rel3 ... ) — rel3 appears in two branches as an identical node.
+// TestFlattenArenaOrdering pins the arena invariant the adapter relies on: the root is at index 0
+// (where the adapter enters). Post-order emission puts every other node after its children, so a
+// non-root node's index exceeds all of its children's.
+func TestFlattenArenaOrdering(t *testing.T) {
 	root := &rwNode{kind: ast.RewriteExclusion, children: []*rwNode{
 		{kind: ast.RewriteUnion, children: []*rwNode{
-			rel3,
+			{kind: ast.RewriteComputed, relation: "rel3", subjType: "user"},
 			{kind: ast.RewriteComputed, relation: "rel5", subjType: "user"},
 		}},
 		{kind: ast.RewriteExclusion, children: []*rwNode{
-			{kind: ast.RewriteComputed, relation: "rel3", subjType: "user"}, // distinct pointer, same shape
+			{kind: ast.RewriteComputed, relation: "rel3", subjType: "user"},
 			{kind: ast.RewriteComputed, relation: "rel4", subjType: "user"},
 		}},
 	}}
 
 	arena := flatten(root)
 
-	// rel3 is interned once even though it is referenced from two branches.
+	require.Equal(t, ast.RewriteExclusion, arena[0].Kind, "root must be at index 0")
+	for i := range arena {
+		for _, c := range arena[i].Children {
+			if i == 0 {
+				require.Positive(t, c, "the root's children follow it in the arena")
+			} else {
+				require.Less(t, c, int32(i), "a non-root node is emitted after its children (post-order)")
+			}
+		}
+	}
+
+	// Each leaf is emitted once per reference: both rel3 occurrences survive as distinct slots.
 	rel3Count := 0
 	for _, n := range arena {
 		if n.Kind == ast.RewriteComputed && n.Relation == "rel3" {
 			rel3Count++
 		}
 	}
-	require.Equal(t, 1, rel3Count, "identical rel3 leaves must share a single slot")
-
-	require.Equal(t, ast.RewriteExclusion, arena[0].Kind, "root must be at index 0")
-
-	// Collect the single rel3 index and confirm two distinct parents reference it.
-	var rel3Idx int32 = -1
-	for i, n := range arena {
-		if n.Kind == ast.RewriteComputed && n.Relation == "rel3" {
-			rel3Idx = int32(i)
-		}
-	}
-	parents := 0
-	for i := range arena {
-		for _, c := range arena[i].Children {
-			require.Greater(t, c, int32(i), "every child index must exceed its parent's")
-			if c == rel3Idx {
-				parents++
-			}
-		}
-	}
-	require.Equal(t, 2, parents, "the shared rel3 slot must have two parents")
+	require.Equal(t, 2, rel3Count)
 }
 
 type sqliteEnv struct {
@@ -283,7 +273,7 @@ func (e *sqliteEnv) run(t *testing.T, g *modelgraph.AuthorizationModelGraph, tup
 
 	s := NewWeighted(g, e.ds)
 	edges := entryEdges(t, g, req, object, relation)
-	res, err := s.weight1(ctx, req, e.ds.Solver(req.GetConsistency()), edges, graph.UnionOperator)
+	res, err := s.weight1(ctx, req, e.ds.Solver(req.GetConsistency()), &LogicalEdge{Edges: edges, Operator: graph.UnionOperator})
 	require.NoError(t, err)
 	return res.GetAllowed()
 }
