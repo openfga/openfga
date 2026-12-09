@@ -435,7 +435,8 @@ func run(_ *cobra.Command, _ []string) {
 }
 
 type ServerContext struct {
-	Logger logger.Logger
+	Logger  logger.Logger
+	Planner planner.Manager
 }
 
 func convertStringArrayToUintArray(stringArray []string) []uint {
@@ -486,6 +487,16 @@ func (s *ServerContext) telemetryConfig(config *serverconfig.Config) func(contex
 	return func(_ context.Context) error {
 		return nil
 	}
+}
+
+func (s *ServerContext) plannerConfig(config *serverconfig.Config) planner.Manager {
+	if s.Planner != nil {
+		return s.Planner
+	}
+	return planner.New(&planner.Config{
+		EvictionThreshold: config.Planner.EvictionThreshold,
+		CleanupInterval:   config.Planner.CleanupInterval,
+	})
 }
 
 func (s *ServerContext) datastoreConfig(config *serverconfig.Config) (storage.OpenFGADatastore, encoder.ContinuationTokenSerializer, error) {
@@ -1113,10 +1124,7 @@ func (s *ServerContext) Run(ctx context.Context, config *serverconfig.Config) er
 		server.WithMaxConcurrentChecksPerBatchCheck(config.MaxConcurrentChecksPerBatchCheck),
 		server.WithSharedIteratorEnabled(config.SharedIterator.Enabled),
 		server.WithSharedIteratorLimit(config.SharedIterator.Limit),
-		server.WithPlanner(planner.New(&planner.Config{
-			EvictionThreshold: config.Planner.EvictionThreshold,
-			CleanupInterval:   config.Planner.CleanupInterval,
-		})),
+		server.WithPlanner(s.plannerConfig(config)),
 		// The shared iterator watchdog timeout is set to config.RequestTimeout + 2 seconds
 		// to provide a small buffer for operations that might slightly exceed the request timeout.
 		server.WithSharedIteratorTTL(config.RequestTimeout+2*time.Second),

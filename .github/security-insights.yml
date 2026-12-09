@@ -26,46 +26,57 @@ repository:
     affiliation: Okta
     email: adrian.tam@okta.com
     social: https://github.com/adriantam
+    primary: false
   - name: Dan Cech
     affiliation: Grafana Labs
     email: dcech@grafana.com
     social: https://github.com/DanCech
+    primary: false
   - name: Jose Padilla
     affiliation: Okta
     email: jose.padilla@okta.com
     social: https://github.com/jpadilla
+    primary: false
   - name: Joshua Jones
     affiliation: Okta
     email: joshua.jones@okta.com
     social: https://github.com/senojj
+    primary: false
   - name: Justin Cohen
     affiliation: Okta
     email: justin.cohen@okta.com
     social: https://github.com/justincoh
+    primary: false
   - name: Raghd Hamzeh
     affiliation: Okta
     email: raghd.hamzeh@okta.com
     social: https://github.com/rhamzeh
+    primary: false
   - name: Victoria Johns
     affiliation: Okta
     email: victoria.johns@okta.com
     social: https://github.com/vic-dev
+    primary: false
   - name: Will Vedder
     affiliation: Okta
     email: will.vedder@okta.com
     social: https://github.com/willvedd
+    primary: false
   - name: Yamil Asusta
     affiliation: Okta
     email: yamil.asusta@okta.com
     social: https://github.com/elbuo8
+    primary: false
   - name: Yissell Garma
     affiliation: Okta
     email: yissell.garma@okta.com
     social: https://github.com/yissellokta
+    primary: false
   - name: Saad Hussain
     affiliation: Okta
     email: saad.hussain@okta.com
     social: https://github.com/saad-h1
+    primary: false
 
   license:
     url: https://raw.githubusercontent.com/openfga/openfga/main/LICENSE
