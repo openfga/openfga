@@ -221,7 +221,7 @@ func NewRunCommand() *cobra.Command {
 
 	flags.Int("datastore-max-cache-size", defaultConfig.Datastore.MaxCacheSize, "the maximum number of authorization models that will be cached in memory")
 
-	flags.Duration("datastore-latest-authorization-model-cache-ttl", defaultConfig.Datastore.LatestAuthorizationModelCacheTTL, "how long a store's latest authorization model is cached in memory to skip a datastore lookup on requests without an authorization model ID (0 disables it). After a model write only the writing node invalidates immediately; other nodes may serve the previous latest model for up to this duration, and a lagging read replica can add up to one more")
+	flags.Duration("datastore-latest-authorization-model-cache-ttl", defaultConfig.Datastore.LatestAuthorizationModelCacheTTL, "how long a store's latest authorization model is cached in memory to skip a datastore lookup on requests without an authorization model ID (0 disables it). After a model write only the writing node invalidates immediately; other nodes may serve the previous latest model for up to this duration after a write, plus the time of any lookup already in flight, and a lagging read replica can add up to one more")
 
 	flags.Int("datastore-max-typesystem-cache-size", defaultConfig.Datastore.MaxTypesystemCacheSize, "the maximum number of type system models that will be cached in memory")
 

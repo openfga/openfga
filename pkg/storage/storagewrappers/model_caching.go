@@ -63,9 +63,10 @@ type CachedOpenFGADatastoreOption func(*cachedOpenFGADatastore)
 // WithLatestModelTTL remembers each store's latest authorization model for ttl, so
 // FindLatestAuthorizationModel avoids a datastore round trip while the entry is fresh.
 // A ttl <= 0 disables it. WriteAuthorizationModel invalidates the entry on this node only:
-// other nodes may return the previous latest model for up to ttl after a write. A lookup served
-// by a lagging read replica can re-cache the previous model for a full ttl, so staleness can
-// last up to the replica lag plus ttl.
+// other nodes may return the previous latest model for up to ttl after a write, plus the duration
+// of any lookup already in flight, since its ttl starts when it fills the cache. A lookup served by
+// a lagging read replica can re-cache the previous model for a full ttl, so staleness can last up
+// to the replica lag plus ttl.
 func WithLatestModelTTL(ttl time.Duration) CachedOpenFGADatastoreOption {
 	return func(c *cachedOpenFGADatastore) {
 		c.latestModelTTL = ttl
