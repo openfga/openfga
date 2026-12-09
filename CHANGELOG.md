@@ -7,7 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Try to keep listed changes to a concise bulleted list of simple explanations of changes. Aim for the amount of information needed so that readers can understand where they would look in the codebase to investigate the changes' implementation, or where they would look in the documentation to understand how to make use of the change in practice - better yet, link directly to the docs and provide detailed information there. Only elaborate if doing so is required to avoid breaking changes or experimental features from ruining someone's day.
 
 ## [Unreleased]
-
 ### Fixed
 - Postgres: updated `pgx` to v5.13.0, which fixes: [#3440](https://github.com/openfga/openfga/pull/3440)
   - Healthy pooled connections being closed when a request is cancelled (since v1.19.0). [issue #3339](https://github.com/openfga/openfga/issues/3339)
