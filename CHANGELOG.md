@@ -10,6 +10,9 @@ Try to keep listed changes to a concise bulleted list of simple explanations of 
 ### Added
 - Added additional coverage to the check matrix tests, specifically `and` relations combined with `but not` where the leaf is a TTU, userset, or wildcard. [#3446](https://github.com/openfga/openfga/pull/3446)
 
+### Changed
+- Various dependency updates, including `google.golang.org/grpc` v1.85.0, `github.com/jackc/pgx/v5` v5.13.0, `github.com/go-sql-driver/mysql` v1.11.0, `cel.dev/cel-go` v0.33.4, `github.com/pressly/goose/v3` v3.30.2 and `modernc.org/sqlite` v1.62.0. [#3440](https://github.com/openfga/openfga/pull/3440)
+
 ## [1.23.0] - 2026-11-20
 ### Added
 - Added a typed query AST and a `Querier` interface so backends can run queries as structured statements instead of hand-built SQL. This lays the groundwork for future SQL optimizations. [#3316](https://github.com/openfga/openfga/pull/3316)
