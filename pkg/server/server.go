@@ -191,7 +191,7 @@ type Server struct {
 	maxAuthorizationModelCacheSize   int
 	maxTypesystemCacheSize           int
 
-	latestAuthorizationModelIDCacheTTL time.Duration
+	latestAuthorizationModelCacheTTL time.Duration
 
 	maxAuthorizationModelSizeInBytes int
 	authzenBaseURL                   string
@@ -291,13 +291,13 @@ func WithAuthorizationModelCacheSize(maxAuthorizationModelCacheSize int) OpenFGA
 	}
 }
 
-// WithLatestAuthorizationModelIDCacheTTL caches each store's latest authorization model ID for ttl so requests
+// WithLatestAuthorizationModelCacheTTL remembers each store's latest authorization model for ttl so requests
 // without an authorization model ID skip a datastore round trip. 0 (the default) disables it.
 // After a model write, the writing node invalidates immediately; other nodes, and reads from a lagging
 // replica, may keep serving the previous latest model for up to ttl.
-func WithLatestAuthorizationModelIDCacheTTL(ttl time.Duration) OpenFGAServiceV1Option {
+func WithLatestAuthorizationModelCacheTTL(ttl time.Duration) OpenFGAServiceV1Option {
 	return func(s *Server) {
-		s.latestAuthorizationModelIDCacheTTL = ttl
+		s.latestAuthorizationModelCacheTTL = ttl
 	}
 }
 
@@ -1011,8 +1011,8 @@ func NewServerWithOpts(opts ...OpenFGAServiceV1Option) (*Server, error) {
 		return nil, err
 	}
 
-	if s.latestAuthorizationModelIDCacheTTL < 0 {
-		return nil, errors.New("latest authorization model ID cache TTL must not be negative")
+	if s.latestAuthorizationModelCacheTTL < 0 {
+		return nil, errors.New("latest authorization model cache TTL must not be negative")
 	}
 
 	// below this point, don't throw errors or we may leak resources in tests
@@ -1023,7 +1023,7 @@ func NewServerWithOpts(opts ...OpenFGAServiceV1Option) (*Server, error) {
 		s.datastore = storagewrappers.NewContextWrapper(s.datastore)
 	}
 
-	s.datastore, err = storagewrappers.NewCachedOpenFGADatastore(s.datastore, s.maxAuthorizationModelCacheSize, storagewrappers.WithLatestModelIDTTL(s.latestAuthorizationModelIDCacheTTL))
+	s.datastore, err = storagewrappers.NewCachedOpenFGADatastore(s.datastore, s.maxAuthorizationModelCacheSize, storagewrappers.WithLatestModelTTL(s.latestAuthorizationModelCacheTTL))
 	if err != nil {
 		return nil, err
 	}

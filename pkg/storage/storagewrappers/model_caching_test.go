@@ -131,7 +131,7 @@ func TestSingleFlightFindLatestAuthorizationModel(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func newLatestIDTestModel() *openfgav1.AuthorizationModel {
+func newLatestTestModel() *openfgav1.AuthorizationModel {
 	return &openfgav1.AuthorizationModel{
 		Id:            ulid.Make().String(),
 		SchemaVersion: typesystem.SchemaVersion1_1,
@@ -141,25 +141,25 @@ func newLatestIDTestModel() *openfgav1.AuthorizationModel {
 	}
 }
 
-func newLatestIDTestBackend(t *testing.T, ttl time.Duration) (*mocks.MockOpenFGADatastore, *cachedOpenFGADatastore) {
+func newLatestTestBackend(t *testing.T, ttl time.Duration) (*mocks.MockOpenFGADatastore, *cachedOpenFGADatastore) {
 	t.Helper()
 	ctrl := gomock.NewController(t)
 	inner := mocks.NewMockOpenFGADatastore(ctrl)
-	backend, err := NewCachedOpenFGADatastore(inner, 5, WithLatestModelIDTTL(ttl))
+	backend, err := NewCachedOpenFGADatastore(inner, 5, WithLatestModelTTL(ttl))
 	require.NoError(t, err)
 	inner.EXPECT().Close().Times(1)
 	t.Cleanup(backend.Close)
 	return inner, backend
 }
 
-func TestFindLatestAuthorizationModelWithLatestModelIDTTL(t *testing.T) {
+func TestFindLatestAuthorizationModelWithLatestModelTTL(t *testing.T) {
 	t.Cleanup(func() { goleak.VerifyNone(t) })
 	ctx := context.Background()
 
 	t.Run("hit_within_ttl_skips_inner_find_latest", func(t *testing.T) {
 		storeID := ulid.Make().String()
-		m1 := newLatestIDTestModel()
-		inner, backend := newLatestIDTestBackend(t, time.Minute)
+		m1 := newLatestTestModel()
+		inner, backend := newLatestTestBackend(t, time.Minute)
 		inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).Times(1).Return(m1, nil)
 
 		for i := 0; i < 3; i++ {
@@ -171,8 +171,8 @@ func TestFindLatestAuthorizationModelWithLatestModelIDTTL(t *testing.T) {
 
 	t.Run("call_after_ttl_expiry_reaches_inner_again", func(t *testing.T) {
 		storeID := ulid.Make().String()
-		m1, m2 := newLatestIDTestModel(), newLatestIDTestModel()
-		inner, backend := newLatestIDTestBackend(t, 50*time.Millisecond)
+		m1, m2 := newLatestTestModel(), newLatestTestModel()
+		inner, backend := newLatestTestBackend(t, 50*time.Millisecond)
 		var calls atomic.Int32
 		inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).AnyTimes().DoAndReturn(
 			func(context.Context, string) (*openfgav1.AuthorizationModel, error) {
@@ -196,9 +196,8 @@ func TestFindLatestAuthorizationModelWithLatestModelIDTTL(t *testing.T) {
 
 	t.Run("zero_ttl_never_caches", func(t *testing.T) {
 		storeID := ulid.Make().String()
-		m1, m2 := newLatestIDTestModel(), newLatestIDTestModel()
-		inner, backend := newLatestIDTestBackend(t, 0)
-		require.Nil(t, backend.latestModelIDCache)
+		m1, m2 := newLatestTestModel(), newLatestTestModel()
+		inner, backend := newLatestTestBackend(t, 0)
 		gomock.InOrder(
 			inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).Return(m1, nil),
 			inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).Return(m2, nil),
@@ -212,12 +211,12 @@ func TestFindLatestAuthorizationModelWithLatestModelIDTTL(t *testing.T) {
 		require.Equal(t, m2.GetId(), got.GetId())
 	})
 
-	t.Run("evicted_model_entry_reads_by_id_without_find_latest", func(t *testing.T) {
+	t.Run("hit_survives_model_entry_eviction", func(t *testing.T) {
 		storeID := ulid.Make().String()
-		m1 := newLatestIDTestModel()
-		inner, backend := newLatestIDTestBackend(t, time.Minute)
+		m1 := newLatestTestModel()
+		inner, backend := newLatestTestBackend(t, time.Minute)
+		// no inner ReadAuthorizationModel expectation: an inner read fails the test
 		inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).Times(1).Return(m1, nil)
-		inner.EXPECT().ReadAuthorizationModel(gomock.Any(), storeID, m1.GetId()).Times(1).Return(m1, nil)
 
 		_, err := backend.FindLatestAuthorizationModel(ctx, storeID)
 		require.NoError(t, err)
@@ -230,8 +229,8 @@ func TestFindLatestAuthorizationModelWithLatestModelIDTTL(t *testing.T) {
 
 	t.Run("miss_warms_read_authorization_model", func(t *testing.T) {
 		storeID := ulid.Make().String()
-		m1 := newLatestIDTestModel()
-		inner, backend := newLatestIDTestBackend(t, time.Minute)
+		m1 := newLatestTestModel()
+		inner, backend := newLatestTestBackend(t, time.Minute)
 		inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).Times(1).Return(m1, nil)
 		// no inner ReadAuthorizationModel expectation: an inner read fails the test
 
@@ -242,10 +241,10 @@ func TestFindLatestAuthorizationModelWithLatestModelIDTTL(t *testing.T) {
 		require.Equal(t, m1.GetId(), got.GetId())
 	})
 
-	t.Run("write_authorization_model_invalidates_latest_id", func(t *testing.T) {
+	t.Run("write_authorization_model_invalidates_latest_model", func(t *testing.T) {
 		storeID := ulid.Make().String()
-		m1, m2 := newLatestIDTestModel(), newLatestIDTestModel()
-		inner, backend := newLatestIDTestBackend(t, time.Minute)
+		m1, m2 := newLatestTestModel(), newLatestTestModel()
+		inner, backend := newLatestTestBackend(t, time.Minute)
 		gomock.InOrder(
 			inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).Return(m1, nil),
 			inner.EXPECT().WriteAuthorizationModel(gomock.Any(), storeID, m2).Return(nil),
@@ -260,12 +259,12 @@ func TestFindLatestAuthorizationModelWithLatestModelIDTTL(t *testing.T) {
 		require.Equal(t, m2.GetId(), got.GetId())
 	})
 
-	t.Run("failed_write_still_invalidates_latest_id", func(t *testing.T) {
+	t.Run("failed_write_still_invalidates_latest_model", func(t *testing.T) {
 		// a write can commit and still return an error (e.g. timeout after commit)
 		storeID := ulid.Make().String()
-		m1, m2 := newLatestIDTestModel(), newLatestIDTestModel()
+		m1, m2 := newLatestTestModel(), newLatestTestModel()
 		errWrite := errors.New("write failed")
-		inner, backend := newLatestIDTestBackend(t, time.Minute)
+		inner, backend := newLatestTestBackend(t, time.Minute)
 		gomock.InOrder(
 			inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).Return(m1, nil),
 			inner.EXPECT().WriteAuthorizationModel(gomock.Any(), storeID, m2).Return(errWrite),
@@ -280,38 +279,10 @@ func TestFindLatestAuthorizationModelWithLatestModelIDTTL(t *testing.T) {
 		require.Equal(t, m2.GetId(), got.GetId())
 	})
 
-	t.Run("concurrent_hits_after_model_eviction_make_one_inner_read", func(t *testing.T) {
-		storeID := ulid.Make().String()
-		m1 := newLatestIDTestModel()
-		inner, backend := newLatestIDTestBackend(t, time.Minute)
-		inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).Times(1).Return(m1, nil)
-		inner.EXPECT().ReadAuthorizationModel(gomock.Any(), storeID, m1.GetId()).Times(1).DoAndReturn(
-			func(context.Context, string, string) (*openfgav1.AuthorizationModel, error) {
-				time.Sleep(200 * time.Millisecond)
-				return m1, nil
-			})
-
-		_, err := backend.FindLatestAuthorizationModel(ctx, storeID)
-		require.NoError(t, err)
-		backend.cache.Delete(ModelCacheKey(storeID, m1.GetId()))
-
-		var wg sync.WaitGroup
-		for i := 0; i < 8; i++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				got, err := backend.FindLatestAuthorizationModel(ctx, storeID)
-				assert.NoError(t, err)
-				assert.Equal(t, m1.GetId(), got.GetId())
-			}()
-		}
-		wg.Wait()
-	})
-
 	t.Run("write_during_inflight_miss_is_not_cached", func(t *testing.T) {
 		storeID := ulid.Make().String()
-		m1, m2 := newLatestIDTestModel(), newLatestIDTestModel()
-		inner, backend := newLatestIDTestBackend(t, time.Minute)
+		m1, m2 := newLatestTestModel(), newLatestTestModel()
+		inner, backend := newLatestTestBackend(t, time.Minute)
 		started, release := make(chan struct{}), make(chan struct{})
 		gomock.InOrder(
 			inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).DoAndReturn(
@@ -343,8 +314,8 @@ func TestFindLatestAuthorizationModelWithLatestModelIDTTL(t *testing.T) {
 
 	t.Run("lookup_after_write_does_not_join_pre_write_lookup", func(t *testing.T) {
 		storeID := ulid.Make().String()
-		m1, m2 := newLatestIDTestModel(), newLatestIDTestModel()
-		inner, backend := newLatestIDTestBackend(t, time.Minute)
+		m1, m2 := newLatestTestModel(), newLatestTestModel()
+		inner, backend := newLatestTestBackend(t, time.Minute)
 		started, release := make(chan struct{}), make(chan struct{})
 		gomock.InOrder(
 			inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).DoAndReturn(
@@ -395,8 +366,8 @@ func TestFindLatestAuthorizationModelWithLatestModelIDTTL(t *testing.T) {
 
 	t.Run("not_found_is_not_cached", func(t *testing.T) {
 		storeID := ulid.Make().String()
-		m1 := newLatestIDTestModel()
-		inner, backend := newLatestIDTestBackend(t, time.Minute)
+		m1 := newLatestTestModel()
+		inner, backend := newLatestTestBackend(t, time.Minute)
 		gomock.InOrder(
 			inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).Return(nil, storage.ErrNotFound),
 			inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).Return(m1, nil),
@@ -411,9 +382,9 @@ func TestFindLatestAuthorizationModelWithLatestModelIDTTL(t *testing.T) {
 
 	t.Run("other_error_is_not_cached", func(t *testing.T) {
 		storeID := ulid.Make().String()
-		m1 := newLatestIDTestModel()
+		m1 := newLatestTestModel()
 		errBoom := errors.New("boom")
-		inner, backend := newLatestIDTestBackend(t, time.Minute)
+		inner, backend := newLatestTestBackend(t, time.Minute)
 		gomock.InOrder(
 			inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).Return(nil, errBoom),
 			inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).Return(m1, nil),
@@ -428,8 +399,8 @@ func TestFindLatestAuthorizationModelWithLatestModelIDTTL(t *testing.T) {
 
 	t.Run("concurrent_misses_make_one_inner_call", func(t *testing.T) {
 		storeID := ulid.Make().String()
-		m1 := newLatestIDTestModel()
-		inner, backend := newLatestIDTestBackend(t, time.Minute)
+		m1 := newLatestTestModel()
+		inner, backend := newLatestTestBackend(t, time.Minute)
 		inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).Times(1).DoAndReturn(
 			func(context.Context, string) (*openfgav1.AuthorizationModel, error) {
 				time.Sleep(200 * time.Millisecond)

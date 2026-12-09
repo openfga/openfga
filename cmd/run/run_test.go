@@ -1172,11 +1172,11 @@ func TestDefaultConfig(t *testing.T) {
 	require.True(t, val.Exists())
 	require.EqualValues(t, val.Int(), cfg.Datastore.MaxCacheSize)
 
-	val = res.Get("properties.datastore.properties.latestAuthorizationModelIDCacheTTL.default")
+	val = res.Get("properties.datastore.properties.latestAuthorizationModelCacheTTL.default")
 	require.True(t, val.Exists())
 	schemaTTL, err := time.ParseDuration(val.String())
 	require.NoError(t, err)
-	require.Equal(t, schemaTTL, cfg.Datastore.LatestAuthorizationModelIDCacheTTL)
+	require.Equal(t, schemaTTL, cfg.Datastore.LatestAuthorizationModelCacheTTL)
 
 	val = res.Get("properties.datastore.properties.maxTypesystemCacheSize.default")
 	require.True(t, val.Exists())
@@ -1622,7 +1622,7 @@ func TestParseConfigCacheTTLJitterPercentageFromEnv(t *testing.T) {
 	require.Equal(t, uint32(18), cfg.CacheTTLJitterPercentage)
 }
 
-func TestParseConfigLatestAuthorizationModelIDCacheTTLFromFlag(t *testing.T) {
+func TestParseConfigLatestAuthorizationModelCacheTTLFromFlag(t *testing.T) {
 	viper.Reset()
 	t.Cleanup(viper.Reset)
 	util.PrepareTempConfigDir(t)
@@ -1634,19 +1634,19 @@ func TestParseConfigLatestAuthorizationModelIDCacheTTLFromFlag(t *testing.T) {
 
 	rootCmd := cmd.NewRootCommand()
 	rootCmd.AddCommand(runCmd)
-	rootCmd.SetArgs([]string{"run", "--datastore-latest-authorization-model-id-cache-ttl", "7s"})
+	rootCmd.SetArgs([]string{"run", "--datastore-latest-authorization-model-cache-ttl", "7s"})
 	require.NoError(t, rootCmd.Execute())
 
 	cfg, err := ReadConfig()
 	require.NoError(t, err)
-	require.Equal(t, 7*time.Second, cfg.Datastore.LatestAuthorizationModelIDCacheTTL)
+	require.Equal(t, 7*time.Second, cfg.Datastore.LatestAuthorizationModelCacheTTL)
 }
 
-func TestParseConfigLatestAuthorizationModelIDCacheTTLFromEnv(t *testing.T) {
+func TestParseConfigLatestAuthorizationModelCacheTTLFromEnv(t *testing.T) {
 	viper.Reset()
 	t.Cleanup(viper.Reset)
 	util.PrepareTempConfigDir(t)
-	t.Setenv("OPENFGA_DATASTORE_LATEST_AUTHORIZATION_MODEL_ID_CACHE_TTL", "9s")
+	t.Setenv("OPENFGA_DATASTORE_LATEST_AUTHORIZATION_MODEL_CACHE_TTL", "9s")
 
 	runCmd := NewRunCommand()
 	runCmd.RunE = func(cmd *cobra.Command, _ []string) error {
@@ -1660,7 +1660,7 @@ func TestParseConfigLatestAuthorizationModelIDCacheTTLFromEnv(t *testing.T) {
 
 	cfg, err := ReadConfig()
 	require.NoError(t, err)
-	require.Equal(t, 9*time.Second, cfg.Datastore.LatestAuthorizationModelIDCacheTTL)
+	require.Equal(t, 9*time.Second, cfg.Datastore.LatestAuthorizationModelCacheTTL)
 }
 
 func TestRunCommandConfigIsMerged(t *testing.T) {

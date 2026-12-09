@@ -283,12 +283,12 @@
                     "default": 100000,
                     "x-env-variable": "OPENFGA_DATASTORE_MAX_CACHE_SIZE"
                 },
-                "latestAuthorizationModelIDCacheTTL": {
-                    "description": "How long a store's latest authorization model ID is cached in memory to skip a datastore lookup on requests without an authorization model ID (0 disables it). After a model write only the writing node invalidates immediately; other nodes may serve the previous latest model for up to this duration.",
+                "latestAuthorizationModelCacheTTL": {
+                    "description": "How long a store's latest authorization model is cached in memory to skip a datastore lookup on requests without an authorization model ID (0 disables it). After a model write only the writing node invalidates immediately; other nodes may serve the previous latest model for up to this duration.",
                     "type": "string",
                     "format": "duration",
                     "default": "0s",
-                    "x-env-variable": "OPENFGA_DATASTORE_LATEST_AUTHORIZATION_MODEL_ID_CACHE_TTL"
+                    "x-env-variable": "OPENFGA_DATASTORE_LATEST_AUTHORIZATION_MODEL_CACHE_TTL"
                 },
                 "maxTypesystemCacheSize": {
                     "description": "The maximum number of type system models that will be cached in memory",

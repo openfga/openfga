@@ -209,26 +209,26 @@ func TestServerPanicIfValidationsFail(t *testing.T) {
 		})
 	})
 
-	t.Run("errors_when_latest_authorization_model_id_cache_ttl_is_negative", func(t *testing.T) {
-		require.PanicsWithError(t, "failed to construct the OpenFGA server: latest authorization model ID cache TTL must not be negative", func() {
+	t.Run("errors_when_latest_authorization_model_cache_ttl_is_negative", func(t *testing.T) {
+		require.PanicsWithError(t, "failed to construct the OpenFGA server: latest authorization model cache TTL must not be negative", func() {
 			mockController := gomock.NewController(t)
 			defer mockController.Finish()
 			mockDatastore := mockstorage.NewMockOpenFGADatastore(mockController)
 			_ = MustNewServerWithOpts(
 				WithDatastore(mockDatastore),
-				WithLatestAuthorizationModelIDCacheTTL(-time.Second),
+				WithLatestAuthorizationModelCacheTTL(-time.Second),
 			)
 		})
 	})
 
-	t.Run("accepts_positive_latest_authorization_model_id_cache_ttl", func(t *testing.T) {
+	t.Run("accepts_positive_latest_authorization_model_cache_ttl", func(t *testing.T) {
 		mockController := gomock.NewController(t)
 		defer mockController.Finish()
 		mockDatastore := mockstorage.NewMockOpenFGADatastore(mockController)
 		mockDatastore.EXPECT().Close().AnyTimes()
 		s, err := NewServerWithOpts(
 			WithDatastore(mockDatastore),
-			WithLatestAuthorizationModelIDCacheTTL(time.Minute),
+			WithLatestAuthorizationModelCacheTTL(time.Minute),
 		)
 		require.NoError(t, err)
 		t.Cleanup(s.Close)

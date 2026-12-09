@@ -941,29 +941,29 @@ func TestVerifyServerSettings(t *testing.T) {
 		})
 	})
 
-	t.Run("verify_latest_authorization_model_id_cache_ttl", func(t *testing.T) {
+	t.Run("verify_latest_authorization_model_cache_ttl", func(t *testing.T) {
 		t.Run("default_is_disabled", func(t *testing.T) {
-			require.Zero(t, DefaultConfig().Datastore.LatestAuthorizationModelIDCacheTTL)
+			require.Zero(t, DefaultConfig().Datastore.LatestAuthorizationModelCacheTTL)
 		})
 
 		t.Run("negative_is_rejected", func(t *testing.T) {
 			cfg := DefaultConfig()
-			cfg.Datastore.LatestAuthorizationModelIDCacheTTL = -time.Second
+			cfg.Datastore.LatestAuthorizationModelCacheTTL = -time.Second
 
 			err := cfg.VerifyServerSettings()
-			require.EqualError(t, err, "datastore latestAuthorizationModelIDCacheTTL must be a non-negative time duration")
+			require.EqualError(t, err, "datastore latestAuthorizationModelCacheTTL must be a non-negative time duration")
 		})
 
 		t.Run("zero_is_accepted", func(t *testing.T) {
 			cfg := DefaultConfig()
-			cfg.Datastore.LatestAuthorizationModelIDCacheTTL = 0
+			cfg.Datastore.LatestAuthorizationModelCacheTTL = 0
 
 			require.NoError(t, cfg.VerifyServerSettings())
 		})
 
 		t.Run("positive_is_accepted", func(t *testing.T) {
 			cfg := DefaultConfig()
-			cfg.Datastore.LatestAuthorizationModelIDCacheTTL = time.Second
+			cfg.Datastore.LatestAuthorizationModelCacheTTL = time.Second
 
 			require.NoError(t, cfg.VerifyServerSettings())
 		})

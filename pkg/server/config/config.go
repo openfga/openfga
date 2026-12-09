@@ -22,7 +22,7 @@ const (
 	DefaultMaxAuthorizationModelCacheSize   = 100000
 	DefaultMaxTypesystemCacheSize           = 100000
 
-	DefaultLatestAuthorizationModelIDCacheTTL = 0
+	DefaultLatestAuthorizationModelCacheTTL = 0
 
 	DefaultChangelogHorizonOffset           = 0
 	DefaultResolveNodeLimit                 = 25
@@ -149,8 +149,8 @@ type DatastoreConfig struct {
 	// MaxTypesystemCacheSize is the maximum number of type system models that will be cached in memory
 	MaxTypesystemCacheSize int
 
-	// LatestAuthorizationModelIDCacheTTL is how long a store's latest authorization model ID is cached; 0 disables it.
-	LatestAuthorizationModelIDCacheTTL time.Duration
+	// LatestAuthorizationModelCacheTTL is how long a store's latest authorization model is cached; 0 disables it.
+	LatestAuthorizationModelCacheTTL time.Duration
 
 	// MaxOpenConns is the maximum number of open connections to the database.
 	MaxOpenConns int
@@ -564,8 +564,8 @@ func (cfg *Config) VerifyServerSettings() error {
 		return errors.New("datastore MinOpenConns must not be less than datastore MinIdleConns")
 	}
 
-	if cfg.Datastore.LatestAuthorizationModelIDCacheTTL < 0 {
-		return errors.New("datastore latestAuthorizationModelIDCacheTTL must be a non-negative time duration")
+	if cfg.Datastore.LatestAuthorizationModelCacheTTL < 0 {
+		return errors.New("datastore latestAuthorizationModelCacheTTL must be a non-negative time duration")
 	}
 
 	if cfg.Datastore.PingTimeout <= 0 {
@@ -893,7 +893,7 @@ func DefaultConfig() *Config {
 			MaxCacheSize:           DefaultMaxAuthorizationModelCacheSize,
 			MaxTypesystemCacheSize: DefaultMaxTypesystemCacheSize,
 
-			LatestAuthorizationModelIDCacheTTL: DefaultLatestAuthorizationModelIDCacheTTL,
+			LatestAuthorizationModelCacheTTL: DefaultLatestAuthorizationModelCacheTTL,
 
 			MinIdleConns:            0,
 			MaxIdleConns:            10,

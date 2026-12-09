@@ -16,12 +16,12 @@ func BenchmarkCachedFindLatestAuthorizationModel(b *testing.B) {
 		b.Run(name, func(b *testing.B) {
 			ctx := context.Background()
 			inner := memory.New()
-			backend, err := NewCachedOpenFGADatastore(inner, 100, WithLatestModelIDTTL(ttl))
+			backend, err := NewCachedOpenFGADatastore(inner, 100, WithLatestModelTTL(ttl))
 			require.NoError(b, err)
 			b.Cleanup(backend.Close)
 
 			storeID := ulid.Make().String()
-			require.NoError(b, backend.WriteAuthorizationModel(ctx, storeID, newLatestIDTestModel()))
+			require.NoError(b, backend.WriteAuthorizationModel(ctx, storeID, newLatestTestModel()))
 
 			b.ReportAllocs()
 			b.ResetTimer()
