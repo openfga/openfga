@@ -190,6 +190,9 @@ type Server struct {
 	maxConcurrentReadsForListUsers   uint32
 	maxAuthorizationModelCacheSize   int
 	maxTypesystemCacheSize           int
+
+	latestAuthorizationModelCacheTTL time.Duration
+
 	maxAuthorizationModelSizeInBytes int
 	authzenBaseURL                   string
 	experimentals                    []string
@@ -285,6 +288,16 @@ func WithContext(ctx context.Context) OpenFGAServiceV1Option {
 func WithAuthorizationModelCacheSize(maxAuthorizationModelCacheSize int) OpenFGAServiceV1Option {
 	return func(s *Server) {
 		s.maxAuthorizationModelCacheSize = maxAuthorizationModelCacheSize
+	}
+}
+
+// WithLatestAuthorizationModelCacheTTL remembers each store's latest authorization model for ttl so requests
+// without an authorization model ID skip a datastore round trip. 0 (the default) disables it.
+// After a model write, the writing node invalidates its entry; other nodes may keep serving the previous
+// latest model for up to ttl. See the Latest Authorization Model Cache section of docs/caching.md.
+func WithLatestAuthorizationModelCacheTTL(ttl time.Duration) OpenFGAServiceV1Option {
+	return func(s *Server) {
+		s.latestAuthorizationModelCacheTTL = ttl
 	}
 }
 
@@ -998,6 +1011,10 @@ func NewServerWithOpts(opts ...OpenFGAServiceV1Option) (*Server, error) {
 		return nil, err
 	}
 
+	if s.latestAuthorizationModelCacheTTL < 0 {
+		return nil, errors.New("latest authorization model cache TTL must not be negative")
+	}
+
 	// below this point, don't throw errors or we may leak resources in tests
 
 	if !s.contextPropagationToDatastore {
@@ -1006,7 +1023,7 @@ func NewServerWithOpts(opts ...OpenFGAServiceV1Option) (*Server, error) {
 		s.datastore = storagewrappers.NewContextWrapper(s.datastore)
 	}
 
-	s.datastore, err = storagewrappers.NewCachedOpenFGADatastore(s.datastore, s.maxAuthorizationModelCacheSize)
+	s.datastore, err = storagewrappers.NewCachedOpenFGADatastore(s.datastore, s.maxAuthorizationModelCacheSize, storagewrappers.WithLatestModelTTL(s.latestAuthorizationModelCacheTTL))
 	if err != nil {
 		return nil, err
 	}

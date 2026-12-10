@@ -1172,6 +1172,12 @@ func TestDefaultConfig(t *testing.T) {
 	require.True(t, val.Exists())
 	require.EqualValues(t, val.Int(), cfg.Datastore.MaxCacheSize)
 
+	val = res.Get("properties.datastore.properties.latestAuthorizationModelCacheTTL.default")
+	require.True(t, val.Exists())
+	schemaTTL, err := time.ParseDuration(val.String())
+	require.NoError(t, err)
+	require.Equal(t, schemaTTL, cfg.Datastore.LatestAuthorizationModelCacheTTL)
+
 	val = res.Get("properties.datastore.properties.maxTypesystemCacheSize.default")
 	require.True(t, val.Exists())
 	require.EqualValues(t, val.Int(), cfg.Datastore.MaxTypesystemCacheSize)
@@ -1614,6 +1620,47 @@ func TestParseConfigCacheTTLJitterPercentageFromEnv(t *testing.T) {
 	cfg, err := ReadConfig()
 	require.NoError(t, err)
 	require.Equal(t, uint32(18), cfg.CacheTTLJitterPercentage)
+}
+
+func TestParseConfigLatestAuthorizationModelCacheTTLFromFlag(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	util.PrepareTempConfigDir(t)
+
+	runCmd := NewRunCommand()
+	runCmd.RunE = func(cmd *cobra.Command, _ []string) error {
+		return nil
+	}
+
+	rootCmd := cmd.NewRootCommand()
+	rootCmd.AddCommand(runCmd)
+	rootCmd.SetArgs([]string{"run", "--datastore-latest-authorization-model-cache-ttl", "7s"})
+	require.NoError(t, rootCmd.Execute())
+
+	cfg, err := ReadConfig()
+	require.NoError(t, err)
+	require.Equal(t, 7*time.Second, cfg.Datastore.LatestAuthorizationModelCacheTTL)
+}
+
+func TestParseConfigLatestAuthorizationModelCacheTTLFromEnv(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	util.PrepareTempConfigDir(t)
+	t.Setenv("OPENFGA_DATASTORE_LATEST_AUTHORIZATION_MODEL_CACHE_TTL", "9s")
+
+	runCmd := NewRunCommand()
+	runCmd.RunE = func(cmd *cobra.Command, _ []string) error {
+		return nil
+	}
+
+	rootCmd := cmd.NewRootCommand()
+	rootCmd.AddCommand(runCmd)
+	rootCmd.SetArgs([]string{"run"})
+	require.NoError(t, rootCmd.Execute())
+
+	cfg, err := ReadConfig()
+	require.NoError(t, err)
+	require.Equal(t, 9*time.Second, cfg.Datastore.LatestAuthorizationModelCacheTTL)
 }
 
 func TestRunCommandConfigIsMerged(t *testing.T) {
