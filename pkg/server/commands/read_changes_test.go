@@ -32,43 +32,47 @@ func TestReadChangesQuery(t *testing.T) {
 		assert.Equal(t, time.Duration(0), cmd.horizonOffset)
 	})
 
-	t.Run("calls_storage_read_changes", func(t *testing.T) {
-		mockController := gomock.NewController(t)
-		defer mockController.Finish()
+	for name, horizonOffset := range map[string]time.Duration{
+		"calls_storage_read_changes":                    4 * time.Minute,
+		"calls_storage_read_changes_sub_minute_horizon": 30 * time.Second,
+	} {
+		t.Run(name, func(t *testing.T) {
+			mockController := gomock.NewController(t)
+			defer mockController.Finish()
 
-		storeID := ulid.Make().String()
+			storeID := ulid.Make().String()
 
-		reqStore := storeID
-		reqPageSize := 5
-		reqToken := ""
-		reqType := "folder"
-		horizonOffset := 4 * time.Minute
+			reqStore := storeID
+			reqPageSize := 5
+			reqToken := ""
+			reqType := "folder"
 
-		mockDatastore := mocks.NewMockOpenFGADatastore(mockController)
-		// Assert on specific inputs passed in.
-		opts := storage.ReadChangesOptions{
-			Pagination: storage.PaginationOptions{
-				PageSize: reqPageSize,
-				From:     reqToken,
-			},
-		}
+			mockDatastore := mocks.NewMockOpenFGADatastore(mockController)
+			// Assert on specific inputs passed in.
+			opts := storage.ReadChangesOptions{
+				Pagination: storage.PaginationOptions{
+					PageSize: reqPageSize,
+					From:     reqToken,
+				},
+			}
 
-		filter := storage.ReadChangesFilter{
-			ObjectType:    reqType,
-			HorizonOffset: horizonOffset,
-		}
+			filter := storage.ReadChangesFilter{
+				ObjectType:    reqType,
+				HorizonOffset: horizonOffset,
+			}
 
-		mockDatastore.EXPECT().ReadChanges(gomock.Any(), reqStore, filter, opts).Times(1)
+			mockDatastore.EXPECT().ReadChanges(gomock.Any(), reqStore, filter, opts).Times(1)
 
-		cmd := NewReadChangesQuery(mockDatastore, WithReadChangeQueryHorizonOffset(int(horizonOffset.Minutes())))
-		_, err := cmd.Execute(context.Background(), &openfgav1.ReadChangesRequest{
-			StoreId:           reqStore,
-			Type:              reqType,
-			PageSize:          wrapperspb.Int32(int32(reqPageSize)),
-			ContinuationToken: reqToken,
+			cmd := NewReadChangesQuery(mockDatastore, WithReadChangeQueryHorizonOffsetDuration(horizonOffset))
+			_, err := cmd.Execute(context.Background(), &openfgav1.ReadChangesRequest{
+				StoreId:           reqStore,
+				Type:              reqType,
+				PageSize:          wrapperspb.Int32(int32(reqPageSize)),
+				ContinuationToken: reqToken,
+			})
+			require.NoError(t, err)
 		})
-		require.NoError(t, err)
-	})
+	}
 
 	t.Run("calls_token_decoder", func(t *testing.T) {
 		mockController := gomock.NewController(t)

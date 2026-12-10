@@ -14,6 +14,10 @@ Try to keep listed changes to a concise bulleted list of simple explanations of 
   - Healthy pooled connections being closed when a request is cancelled (since v1.19.0). [issue #3339](https://github.com/openfga/openfga/issues/3339)
   - Rotated client certificates (`sslcert`/`sslkey`) not being used until restart. [issue #3428](https://github.com/openfga/openfga/issues/3428)
 
+### Changed
+- `changelogHorizonOffset` (`--changelog-horizon-offset`, `OPENFGA_CHANGELOG_HORIZON_OFFSET`) now also accepts a duration such as `30s`, allowing sub-minute offsets. A bare integer still means minutes, so existing configurations are unchanged. Integers from flags, environment variables and quoted YAML strings are parsed as decimal, so `0x10` is no longer accepted and `010` now means 10, not 8. Unquoted YAML numbers keep the YAML decoder's interpretation (`010` is still 8). Negative values and durations that are not a whole number of milliseconds are now rejected. [#3474](https://github.com/openfga/openfga/pull/3474)
+  - **Breaking change:** This only applies if you use openfga as a library. `server.WithChangelogHorizonOffset(int)` is now `server.WithChangelogHorizonOffsetDuration(time.Duration)`, `commands.WithReadChangeQueryHorizonOffset(int)` is now `commands.WithReadChangeQueryHorizonOffsetDuration(time.Duration)`, and `Config.ChangelogHorizonOffset` (`int`) is now `Config.ChangelogHorizonOffsetDuration` (`time.Duration`).
+
 ## [1.23.0] - 2026-11-20
 ### Added
 - Added a typed query AST and a `Querier` interface so backends can run queries as structured statements instead of hand-built SQL. This lays the groundwork for future SQL optimizations. [#3316](https://github.com/openfga/openfga/pull/3316)

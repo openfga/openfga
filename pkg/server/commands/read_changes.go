@@ -38,10 +38,10 @@ func WithReadChangesQueryEncoder(e encoder.Encoder) ReadChangesQueryOption {
 	}
 }
 
-// WithReadChangeQueryHorizonOffset specifies duration in minutes.
-func WithReadChangeQueryHorizonOffset(horizonOffset int) ReadChangesQueryOption {
+// WithReadChangeQueryHorizonOffsetDuration specifies the horizon offset as a duration.
+func WithReadChangeQueryHorizonOffsetDuration(horizonOffset time.Duration) ReadChangesQueryOption {
 	return func(rq *ReadChangesQuery) {
-		rq.horizonOffset = time.Duration(horizonOffset) * time.Minute
+		rq.horizonOffset = horizonOffset
 	}
 }
 

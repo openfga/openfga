@@ -1,11 +1,33 @@
 package run
 
 import (
+	"time"
+
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
 	"github.com/openfga/openfga/cmd/util"
+	serverconfig "github.com/openfga/openfga/pkg/server/config"
 )
+
+// horizonOffsetFlag is a pflag.Value accepting an integer (minutes) or a duration, like 30s.
+type horizonOffsetFlag struct {
+	value time.Duration
+}
+
+func (f *horizonOffsetFlag) Set(s string) error {
+	d, err := serverconfig.ParseChangelogHorizonOffset(s)
+	if err != nil {
+		return err
+	}
+	f.value = d
+	return nil
+}
+
+// String must round-trip through Set because viper reads the flag back as a string.
+func (f *horizonOffsetFlag) String() string { return f.value.String() }
+
+func (f *horizonOffsetFlag) Type() string { return "duration" }
 
 // bindRunFlags binds the cobra cmd flags to the equivalent config value being managed
 // by viper. This bridges the config between cobra flags and viper flags.
