@@ -10,6 +10,10 @@ Try to keep listed changes to a concise bulleted list of simple explanations of 
 ### Added
 - Added an opt-in cache for each store's latest authorization model (`--datastore-latest-authorization-model-cache-ttl`, default `0s` = disabled) to skip a datastore lookup on requests without an `authorization_model_id`. Other nodes may serve the previous latest model for up to the TTL after a model write. See [docs/caching.md](docs/caching.md). [#3483](https://github.com/openfga/openfga/pull/3483)
 - Added additional coverage to the check matrix tests, specifically `and` relations combined with `but not` where the leaf is a TTU, userset, or wildcard. [#3446](https://github.com/openfga/openfga/pull/3446)
+- Added the `openfga healthcheck` command, which checks a running server with the gRPC Health Checking Protocol and exits non-zero unless it is `SERVING`. It reads the gRPC address and TLS setting from the same flags, `OPENFGA_*` environment variables and config file as `openfga run`. With TLS enabled it does not verify the server certificate, like Kubernetes HTTPS probes. The `Dockerfile` `HEALTHCHECK` and `docker-compose.yaml` now use it. [#3430](https://github.com/openfga/openfga/pull/3430)
+
+### Removed
+- **Breaking:** Removed the bundled `grpc_health_probe` binary from the `openfga/openfga` Docker image. Anything that runs `/usr/local/bin/grpc_health_probe` in the container should use `/openfga healthcheck` instead, or a native Kubernetes `grpc` probe when gRPC TLS is disabled. `openfga` Helm chart versions 0.4.3 and earlier run `grpc_health_probe` in `helm test`, and in the probes when gRPC TLS is enabled, so upgrade to a chart version that uses `openfga healthcheck` before using this image. [#3430](https://github.com/openfga/openfga/pull/3430)
 
 ## [1.23.1] - 2026-12-09
 ### Fixed
