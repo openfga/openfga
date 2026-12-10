@@ -60,6 +60,7 @@ type Datastore struct {
 // Ensures that Datastore implements the OpenFGADatastore interface.
 var _ storage.OpenFGADatastore = (*Datastore)(nil)
 
+// parseConfig applies datastore pool settings and connection authentication.
 func parseConfig(uri string, override bool, cfg *sqlcommon.Config) (*pgxpool.Config, error) {
 	c, err := pgxpool.ParseConfig(uri)
 	if err != nil {
@@ -691,7 +692,22 @@ func (s *Datastore) ReadUserTuple(ctx context.Context, store string, filter stor
 		return nil, HandleSQLError(err)
 	}
 	db := s.getPgxPool(options.Consistency.Preference)
-	row := db.QueryRow(ctx, stmt, args...)
+	conn, err := db.Acquire(ctx)
+	if err != nil {
+		return nil, HandleSQLError(err)
+	}
+	defer conn.Release()
+
+	// Keep pool acquisition cancellable, but let an in-flight point lookup finish
+	// after explicit cancellation without discarding its connection. The original
+	// deadline still bounds the query when the caller supplies one.
+	queryCtx := context.WithoutCancel(ctx)
+	if deadline, ok := ctx.Deadline(); ok {
+		var cancel context.CancelFunc
+		queryCtx, cancel = context.WithDeadline(queryCtx, deadline)
+		defer cancel()
+	}
+	row := conn.QueryRow(queryCtx, stmt, args...)
 
 	err = row.Scan(
 		&record.ObjectType,
@@ -703,6 +719,9 @@ func (s *Datastore) ReadUserTuple(ctx context.Context, store string, filter stor
 		&record.InsertedAt,
 	)
 
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, HandleSQLError(ctxErr)
+	}
 	if err != nil {
 		return nil, HandleSQLError(err)
 	}
