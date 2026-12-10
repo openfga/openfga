@@ -24,8 +24,7 @@ var (
 // empty before the datastore read and filled afterwards, so a lookup that predates a write can only fill an entry
 // the write already removed.
 type cachedAuthorizationModel struct {
-	model  atomic.Pointer[openfgav1.AuthorizationModel]
-	latest bool
+	model atomic.Pointer[openfgav1.AuthorizationModel]
 }
 
 func newCachedAuthorizationModel(model *openfgav1.AuthorizationModel) *cachedAuthorizationModel {
@@ -34,10 +33,8 @@ func newCachedAuthorizationModel(model *openfgav1.AuthorizationModel) *cachedAut
 	return entry
 }
 
+// CacheEntityType is one label for both entry kinds: the cache publishes its total size per label.
 func (c *cachedAuthorizationModel) CacheEntityType() string {
-	if c.latest {
-		return "latest_authz_model"
-	}
 	return "authz_model"
 }
 
@@ -165,7 +162,7 @@ func (c *cachedOpenFGADatastore) FindLatestAuthorizationModel(ctx context.Contex
 		key := LatestModelCacheKey(storeID)
 		entry := c.cache.Get(key)
 		if entry == nil {
-			entry = &cachedAuthorizationModel{latest: true}
+			entry = &cachedAuthorizationModel{}
 			c.cache.Set(key, entry, c.latestModelTTL)
 		}
 

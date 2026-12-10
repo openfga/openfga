@@ -645,6 +645,7 @@ func TestFindLatestAuthorizationModelWithLatestModelTTL(t *testing.T) {
 		case <-started2:
 		case <-time.After(2 * time.Second):
 			close(release1)
+			close(release2)
 			wg1.Wait()
 			wg2.Wait()
 			t.Fatal("lookup after write joined the pre-write lookup")
@@ -660,8 +661,8 @@ func TestFindLatestAuthorizationModelWithLatestModelTTL(t *testing.T) {
 		require.Equal(t, m2.GetId(), got.GetId())
 	})
 
-	t.Run("entries_report_their_own_cache_entity_type", func(t *testing.T) {
-		require.Equal(t, "latest_authz_model", (&cachedAuthorizationModel{latest: true}).CacheEntityType())
+	t.Run("latest_and_id_entries_share_one_entity_label", func(t *testing.T) {
+		// The cache publishes its total size per label, so two labels would double-count it.
 		require.Equal(t, "authz_model", (&cachedAuthorizationModel{}).CacheEntityType())
 	})
 
