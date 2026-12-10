@@ -359,3 +359,73 @@ func TestFindTupleKey(t *testing.T) {
 		})
 	}
 }
+
+// TestReadUsersetTuplesFilterWithConditions mirrors the test of the same name in the
+// postgres, mysql and sqlite packages: ReadUsersetTuples must honour the Conditions
+// filter, where an empty string in the list means "the tuple carries no condition".
+func TestReadUsersetTuplesFilterWithConditions(t *testing.T) {
+	ds := New()
+	defer ds.Close()
+
+	ctx := context.Background()
+	store := ulid.Make().String()
+
+	tuples := []*openfgav1.TupleKey{
+		{Object: "document:2021-budget", Relation: "member", User: "group:g1#member", Condition: &openfgav1.RelationshipCondition{Name: "cond1"}},
+		{Object: "document:2021-budget", Relation: "member", User: "group:g2#member", Condition: &openfgav1.RelationshipCondition{Name: "cond2"}},
+		{Object: "document:2021-budget", Relation: "member", User: "group:g3#member"},
+	}
+	require.NoError(t, ds.Write(ctx, store, nil, tuples))
+
+	allowed := []*openfgav1.RelationReference{{
+		Type:               "group",
+		RelationOrWildcard: &openfgav1.RelationReference_Relation{Relation: "member"},
+	}}
+
+	read := func(t *testing.T, filter storage.ReadUsersetTuplesFilter) []string {
+		t.Helper()
+		iter, err := ds.ReadUsersetTuples(ctx, store, filter, storage.ReadUsersetTuplesOptions{})
+		require.NoError(t, err)
+		defer iter.Stop()
+
+		var got []string
+		for {
+			tk, err := iter.Next(ctx)
+			if err != nil {
+				require.ErrorIs(t, err, storage.ErrIteratorDone)
+				break
+			}
+			got = append(got, tk.GetKey().GetUser())
+		}
+		return got
+	}
+
+	t.Run("single_named_condition", func(t *testing.T) {
+		got := read(t, storage.ReadUsersetTuplesFilter{
+			Object:                      "document:2021-budget",
+			Relation:                    "member",
+			AllowedUserTypeRestrictions: allowed,
+			Conditions:                  []string{"cond1"},
+		})
+		require.ElementsMatch(t, []string{"group:g1#member"}, got)
+	})
+
+	t.Run("unconditioned_only", func(t *testing.T) {
+		got := read(t, storage.ReadUsersetTuplesFilter{
+			Object:                      "document:2021-budget",
+			Relation:                    "member",
+			AllowedUserTypeRestrictions: allowed,
+			Conditions:                  []string{""},
+		})
+		require.ElementsMatch(t, []string{"group:g3#member"}, got)
+	})
+
+	t.Run("no_condition_filter_returns_all", func(t *testing.T) {
+		got := read(t, storage.ReadUsersetTuplesFilter{
+			Object:                      "document:2021-budget",
+			Relation:                    "member",
+			AllowedUserTypeRestrictions: allowed,
+		})
+		require.ElementsMatch(t, []string{"group:g1#member", "group:g2#member", "group:g3#member"}, got)
+	})
+}
