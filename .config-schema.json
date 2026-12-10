@@ -284,7 +284,7 @@
                     "x-env-variable": "OPENFGA_DATASTORE_MAX_CACHE_SIZE"
                 },
                 "latestAuthorizationModelCacheTTL": {
-                    "description": "How long a store's latest authorization model is cached in memory to skip a datastore lookup on requests without an authorization model ID (0 disables it). After a model write only the writing node invalidates immediately; other nodes may serve the previous latest model for up to this duration after a write, plus the time of any lookup already in flight, and a lagging read replica can add up to one more.",
+                    "description": "How long a store's latest authorization model is cached in memory to skip a datastore lookup on requests without an authorization model ID (0 disables it). After a model write only the writing node invalidates immediately; other nodes may serve the previous latest model for up to this duration (see docs/caching.md).",
                     "type": "string",
                     "format": "duration",
                     "default": "0s",

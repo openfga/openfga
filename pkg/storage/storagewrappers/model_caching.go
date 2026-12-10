@@ -2,6 +2,7 @@ package storagewrappers
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/singleflight"
@@ -19,11 +20,24 @@ var (
 	_ storage.CacheItem        = (*cachedAuthorizationModel)(nil)
 )
 
+// cachedAuthorizationModel is a model cache entry. ID-keyed entries are created filled; a latest-model entry is registered
+// empty before the datastore read and filled afterwards, so a lookup that predates a write can only fill an entry
+// the write already removed.
 type cachedAuthorizationModel struct {
-	*openfgav1.AuthorizationModel
+	model  atomic.Pointer[openfgav1.AuthorizationModel]
+	latest bool
+}
+
+func newCachedAuthorizationModel(model *openfgav1.AuthorizationModel) *cachedAuthorizationModel {
+	entry := &cachedAuthorizationModel{}
+	entry.model.Store(model)
+	return entry
 }
 
 func (c *cachedAuthorizationModel) CacheEntityType() string {
+	if c.latest {
+		return "latest_authz_model"
+	}
 	return "authz_model"
 }
 
@@ -40,11 +54,8 @@ type CachedOpenFGADatastoreOption func(*cachedOpenFGADatastore)
 
 // WithLatestModelTTL remembers each store's latest authorization model for ttl, so
 // FindLatestAuthorizationModel avoids a datastore round trip while the entry is fresh.
-// A ttl <= 0 disables it. WriteAuthorizationModel invalidates the entry on this node only:
-// other nodes may return the previous latest model for up to ttl after a write, plus the duration
-// of any lookup already in flight, since its ttl starts when it fills the cache. A lookup served by
-// a lagging read replica can re-cache the previous model for a full ttl, so staleness can last up
-// to the replica lag plus ttl.
+// A ttl <= 0 disables it. WriteAuthorizationModel invalidates the entry on this node only; for the
+// staleness this allows elsewhere, see the Latest Authorization Model Cache section of docs/caching.md.
 func WithLatestModelTTL(ttl time.Duration) CachedOpenFGADatastoreOption {
 	return func(c *cachedOpenFGADatastore) {
 		c.latestModelTTL = ttl
@@ -101,26 +112,13 @@ func LatestModelCacheKey(storeID string) keys.Key {
 	return b.Key()
 }
 
-// LatestGenCacheKeyPrefix is the literal prefix of every cached latest-model generation entry.
-const LatestGenCacheKeyPrefix = "LATEST_GEN"
-
-// LatestGenCacheKey returns the cache key under which storeID's latest-model generation is stored.
-func LatestGenCacheKey(storeID string) keys.Key {
-	b := keys.GetBuilder()
-	defer b.Close()
-
-	b.EncodeString(LatestGenCacheKeyPrefix)
-	b.EncodeString(storeID)
-	return b.Key()
-}
-
 // ReadAuthorizationModel reads the model corresponding to store and model ID.
 func (c *cachedOpenFGADatastore) ReadAuthorizationModel(ctx context.Context, storeID, modelID string) (*openfgav1.AuthorizationModel, error) {
 	cacheKey := ModelCacheKey(storeID, modelID)
 	cachedEntry := c.cache.Get(cacheKey)
 
 	if cachedEntry != nil {
-		return cachedEntry.AuthorizationModel, nil
+		return cachedEntry.model.Load(), nil
 	}
 
 	model, err := c.OpenFGADatastore.ReadAuthorizationModel(ctx, storeID, modelID)
@@ -128,7 +126,7 @@ func (c *cachedOpenFGADatastore) ReadAuthorizationModel(ctx context.Context, sto
 		return nil, err
 	}
 
-	c.cache.Set(cacheKey, &cachedAuthorizationModel{model}, ttl) // These are immutable, once created, there cannot be edits, therefore they can be cached without ttl.
+	c.cache.Set(cacheKey, newCachedAuthorizationModel(model), ttl) // These are immutable, once created, there cannot be edits, therefore they can be cached without ttl.
 
 	return model, nil
 }
@@ -139,7 +137,8 @@ func (c *cachedOpenFGADatastore) cachedLatestModel(storeID string) (*openfgav1.A
 	if entry == nil {
 		return nil, false
 	}
-	return entry.AuthorizationModel, true
+	model := entry.model.Load()
+	return model, model != nil
 }
 
 // FindLatestAuthorizationModel see [storage.AuthorizationModelReadBackend].FindLatestAuthorizationModel.
@@ -162,28 +161,25 @@ func (c *cachedOpenFGADatastore) FindLatestAuthorizationModel(ctx context.Contex
 			return model, nil
 		}
 
-		genKey := LatestGenCacheKey(storeID)
-		before := c.cache.Get(genKey)
+		// Registered before the read: a write's Delete after this point orphans the entry, and one before it means the read below is fresh.
+		key := LatestModelCacheKey(storeID)
+		entry := c.cache.Get(key)
+		if entry == nil {
+			entry = &cachedAuthorizationModel{latest: true}
+			c.cache.Set(key, entry, c.latestModelTTL)
+		}
 
 		model, err := c.OpenFGADatastore.FindLatestAuthorizationModel(ctx, storeID)
 		if err != nil {
-			// Not cached, including ErrNotFound: a model may be written right after and must be seen at once.
+			// Not cached, including ErrNotFound (a model may be written right after); the placeholder is dropped so unknown store IDs leave nothing behind.
+			if c.cache.Get(key) == entry {
+				c.cache.Delete(key)
+			}
 			return nil, err
 		}
 
-		// A write replaces the generation (and eviction removes it), so a change means this result may predate a write.
-		// Checked before the Set so the common case (a write during the datastore round trip) is never cached at all.
-		if c.cache.Get(genKey) != before {
-			return model, nil
-		}
-
-		latestKey := LatestModelCacheKey(storeID)
 		// Deliberately not also stored by model ID: legacy SQL models can carry a wrong schema version into that long-lived entry.
-		c.cache.Set(latestKey, &cachedAuthorizationModel{model}, c.latestModelTTL)
-		// Rechecked after the Set to catch a write that landed in between, since there is no lock.
-		if c.cache.Get(genKey) != before {
-			c.cache.Delete(latestKey)
-		}
+		entry.model.Store(model)
 		return model, nil
 	})
 	if err != nil {
@@ -198,11 +194,9 @@ func (c *cachedOpenFGADatastore) WriteAuthorizationModel(ctx context.Context, st
 
 	if c.latestModelTTL > 0 {
 		// Invalidate even on error: a write can commit and still return one (e.g. timeout after commit).
-		// A fresh pointer is a new generation; it is only ever compared by identity.
-		c.cache.Set(LatestGenCacheKey(storeID), &cachedAuthorizationModel{}, ttl)
-		c.cache.Delete(LatestModelCacheKey(storeID))
-		// Callers arriving after the write must not join a lookup that started before it.
+		// Forget first, so no caller can join this wrapper's pre-write lookup between the two steps.
 		c.lookupGroup.Forget("FindLatestAuthorizationModel:" + storeID)
+		c.cache.Delete(LatestModelCacheKey(storeID))
 	}
 	return err
 }

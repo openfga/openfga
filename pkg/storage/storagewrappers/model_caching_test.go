@@ -68,7 +68,7 @@ func TestReadAuthorizationModel(t *testing.T) {
 	modelKey := ModelCacheKey(storeID, model.GetId())
 	cachedModel := cachingBackend.cache.Get(modelKey)
 	require.NotNil(t, cachedModel)
-	require.Equal(t, model, cachedModel.AuthorizationModel)
+	require.Equal(t, model, cachedModel.model.Load())
 
 	// Check that second hit to cache -> hit.
 	gotModel, err = cachingBackend.ReadAuthorizationModel(ctx, storeID, model.GetId())
@@ -147,7 +147,7 @@ func newLatestTestBackend(t *testing.T, ttl time.Duration) (*mocks.MockOpenFGADa
 	t.Helper()
 	ctrl := gomock.NewController(t)
 	inner := mocks.NewMockOpenFGADatastore(ctrl)
-	backend, err := NewCachedOpenFGADatastore(inner, 5, WithLatestModelTTL(ttl))
+	backend, err := NewCachedOpenFGADatastore(inner, 1000, WithLatestModelTTL(ttl))
 	require.NoError(t, err)
 	inner.EXPECT().Close().Times(1)
 	t.Cleanup(backend.Close)
@@ -172,22 +172,36 @@ func (h *missHookCache) Get(k keys.Key) *cachedAuthorizationModel {
 	return v
 }
 
-// setRecorderCache counts Sets of one key, to prove a stale value is never cached even briefly.
-type setRecorderCache struct {
+// beforeSetCache runs a hook just before a Set of key, to land a write exactly between a lookup's miss and its registration.
+type beforeSetCache struct {
 	storage.InMemoryCache[*cachedAuthorizationModel]
 	key       keys.Key
-	sets      atomic.Int32
-	beforeSet func() // runs just before a Set of key, to land a write between a lookup's check and its Set
+	beforeSet func()
 }
 
-func (r *setRecorderCache) Set(k keys.Key, v *cachedAuthorizationModel, d time.Duration) {
-	if k == r.key {
-		r.sets.Add(1)
-		if r.beforeSet != nil {
-			r.beforeSet()
-		}
+func (c *beforeSetCache) Set(k keys.Key, v *cachedAuthorizationModel, d time.Duration) {
+	if k == c.key && c.beforeSet != nil {
+		hook := c.beforeSet
+		c.beforeSet = nil
+		hook()
 	}
-	r.InMemoryCache.Set(k, v, d)
+	c.InMemoryCache.Set(k, v, d)
+}
+
+// beforeDeleteCache runs a hook just before a Delete of key, to start a lookup at the exact moment a write invalidates.
+type beforeDeleteCache struct {
+	storage.InMemoryCache[*cachedAuthorizationModel]
+	key          keys.Key
+	beforeDelete func()
+}
+
+func (c *beforeDeleteCache) Delete(k keys.Key) {
+	if k == c.key && c.beforeDelete != nil {
+		hook := c.beforeDelete
+		c.beforeDelete = nil
+		hook()
+	}
+	c.InMemoryCache.Delete(k)
 }
 
 func TestFindLatestAuthorizationModelWithLatestModelTTL(t *testing.T) {
@@ -331,6 +345,8 @@ func TestFindLatestAuthorizationModelWithLatestModelTTL(t *testing.T) {
 		close(release)
 		wg.Wait()
 
+		// the stale fill went into an entry the write already removed, so nothing is readable
+		require.Nil(t, backend.cache.Get(LatestModelCacheKey(storeID)))
 		got, err := backend.FindLatestAuthorizationModel(ctx, storeID)
 		require.NoError(t, err)
 		require.Equal(t, m2.GetId(), got.GetId())
@@ -452,71 +468,30 @@ func TestFindLatestAuthorizationModelWithLatestModelTTL(t *testing.T) {
 		require.Equal(t, m1.GetId(), got.GetId())
 	})
 
-	t.Run("write_during_lookup_never_caches_stale_model", func(t *testing.T) {
+	t.Run("write_before_registration_is_not_a_problem", func(t *testing.T) {
+		// a write landing between a lookup's miss and its registration commits before the lookup reads, so the read is fresh
 		storeID := ulid.Make().String()
-		m1, m2 := newLatestTestModel(), newLatestTestModel()
+		m2 := newLatestTestModel()
 		inner, backend := newLatestTestBackend(t, time.Minute)
-		recorder := &setRecorderCache{InMemoryCache: backend.cache, key: LatestModelCacheKey(storeID)}
-		backend.cache = recorder
-		started, release := make(chan struct{}), make(chan struct{})
+		hook := &beforeSetCache{InMemoryCache: backend.cache, key: LatestModelCacheKey(storeID)}
+		hook.beforeSet = func() { require.NoError(t, backend.WriteAuthorizationModel(ctx, storeID, m2)) }
+		backend.cache = hook
 		gomock.InOrder(
-			inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).DoAndReturn(
-				func(context.Context, string) (*openfgav1.AuthorizationModel, error) {
-					close(started)
-					<-release
-					return m1, nil
-				}),
-			inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).Return(m2, nil),
-		)
-		inner.EXPECT().WriteAuthorizationModel(gomock.Any(), storeID, m2).Return(nil)
-
-		var wg sync.WaitGroup
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, err := backend.FindLatestAuthorizationModel(ctx, storeID)
-			assert.NoError(t, err)
-		}()
-		<-started
-		require.NoError(t, backend.WriteAuthorizationModel(ctx, storeID, m2))
-		close(release)
-		wg.Wait()
-
-		// a Set followed by a quick Delete would still be visible to concurrent readers in between
-		require.Zero(t, recorder.sets.Load())
-		got, err := backend.FindLatestAuthorizationModel(ctx, storeID)
-		require.NoError(t, err)
-		require.Equal(t, m2.GetId(), got.GetId())
-	})
-
-	t.Run("write_between_check_and_set_drops_the_fill", func(t *testing.T) {
-		storeID := ulid.Make().String()
-		m1, m2 := newLatestTestModel(), newLatestTestModel()
-		inner, backend := newLatestTestBackend(t, time.Minute)
-		recorder := &setRecorderCache{InMemoryCache: backend.cache, key: LatestModelCacheKey(storeID)}
-		recorder.beforeSet = func() {
-			recorder.beforeSet = nil
-			require.NoError(t, backend.WriteAuthorizationModel(ctx, storeID, m2))
-		}
-		backend.cache = recorder
-		gomock.InOrder(
-			inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).Return(m1, nil),
 			inner.EXPECT().WriteAuthorizationModel(gomock.Any(), storeID, m2).Return(nil),
-			inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).Return(m2, nil),
+			inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).Times(1).Return(m2, nil),
 		)
 
-		_, err := backend.FindLatestAuthorizationModel(ctx, storeID)
-		require.NoError(t, err)
-
-		// the stale fill was Set once, then must have been removed again by the post-Set check
-		require.Equal(t, int32(1), recorder.sets.Load())
 		got, err := backend.FindLatestAuthorizationModel(ctx, storeID)
+		require.NoError(t, err)
+		require.Equal(t, m2.GetId(), got.GetId())
+		// and it is cached: the second call makes no inner call
+		got, err = backend.FindLatestAuthorizationModel(ctx, storeID)
 		require.NoError(t, err)
 		require.Equal(t, m2.GetId(), got.GetId())
 	})
 
-	t.Run("lookups_do_not_create_generation_entries", func(t *testing.T) {
-		// a scan of unknown store IDs must not add entries; only writes do
+	t.Run("lookups_for_unknown_stores_leave_no_entries", func(t *testing.T) {
+		// a scan of unknown store IDs must not accumulate entries
 		inner, backend := newLatestTestBackend(t, time.Minute)
 		found := newLatestTestModel()
 		stores, missing := make([]string, 0, 40), map[string]bool{}
@@ -539,16 +514,20 @@ func TestFindLatestAuthorizationModelWithLatestModelTTL(t *testing.T) {
 		}
 
 		for _, storeID := range stores {
-			require.Nil(t, backend.cache.Get(LatestGenCacheKey(storeID)))
+			entry := backend.cache.Get(LatestModelCacheKey(storeID))
+			if missing[storeID] {
+				require.Nil(t, entry)
+			} else {
+				require.NotNil(t, entry)
+			}
 		}
 	})
 
-	t.Run("generation_entry_lost_mid_lookup_drops_fill", func(t *testing.T) {
+	t.Run("entry_evicted_mid_lookup_drops_fill", func(t *testing.T) {
 		storeID := ulid.Make().String()
 		m1, m2 := newLatestTestModel(), newLatestTestModel()
 		inner, backend := newLatestTestBackend(t, time.Minute)
 		started, release := make(chan struct{}), make(chan struct{})
-		inner.EXPECT().WriteAuthorizationModel(gomock.Any(), storeID, m1).Return(nil)
 		gomock.InOrder(
 			inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).DoAndReturn(
 				func(context.Context, string) (*openfgav1.AuthorizationModel, error) {
@@ -558,7 +537,6 @@ func TestFindLatestAuthorizationModelWithLatestModelTTL(t *testing.T) {
 				}),
 			inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).Return(m2, nil),
 		)
-		require.NoError(t, backend.WriteAuthorizationModel(ctx, storeID, m1))
 
 		var wg sync.WaitGroup
 		wg.Add(1)
@@ -568,14 +546,123 @@ func TestFindLatestAuthorizationModelWithLatestModelTTL(t *testing.T) {
 			assert.NoError(t, err)
 		}()
 		<-started
-		// the generation seen at the start is gone by the end (evicted or expired): the fill must be dropped, not trusted
-		backend.cache.Delete(LatestGenCacheKey(storeID))
+		// the entry registered before the read is evicted (or expires) mid-lookup: its fill must go nowhere
+		backend.cache.Delete(LatestModelCacheKey(storeID))
 		close(release)
 		wg.Wait()
 
 		got, err := backend.FindLatestAuthorizationModel(ctx, storeID)
 		require.NoError(t, err)
 		require.Equal(t, m2.GetId(), got.GetId())
+	})
+
+	t.Run("write_forgets_the_flight_before_deleting_the_entry", func(t *testing.T) {
+		// a request arriving between the write's two invalidation steps must not be able to join the pre-write lookup
+		storeID := ulid.Make().String()
+		m1, m2 := newLatestTestModel(), newLatestTestModel()
+		inner, backend := newLatestTestBackend(t, time.Minute)
+		started1, release1, started2 := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		gomock.InOrder(
+			inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).DoAndReturn(
+				func(context.Context, string) (*openfgav1.AuthorizationModel, error) {
+					close(started1)
+					<-release1
+					return m1, nil
+				}),
+			inner.EXPECT().WriteAuthorizationModel(gomock.Any(), storeID, m2).Return(nil),
+			inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).DoAndReturn(
+				func(context.Context, string) (*openfgav1.AuthorizationModel, error) {
+					close(started2)
+					return m2, nil
+				}),
+		)
+
+		var wg sync.WaitGroup
+		find := func() {
+			defer wg.Done()
+			_, err := backend.FindLatestAuthorizationModel(ctx, storeID)
+			assert.NoError(t, err)
+		}
+		wg.Add(1)
+		go find()
+		<-started1
+
+		joined := false
+		hook := &beforeDeleteCache{InMemoryCache: backend.cache, key: LatestModelCacheKey(storeID)}
+		hook.beforeDelete = func() {
+			wg.Add(1)
+			go find()
+			select {
+			case <-started2:
+			case <-time.After(time.Second):
+				joined = true
+			}
+		}
+		backend.cache = hook
+		require.NoError(t, backend.WriteAuthorizationModel(ctx, storeID, m2))
+		close(release1)
+		wg.Wait()
+
+		require.False(t, joined, "a lookup started during the write's invalidation joined the pre-write lookup")
+	})
+
+	t.Run("late_fill_cannot_resurrect_a_replaced_entry", func(t *testing.T) {
+		// an old lookup finishing after a write and a newer lookup's registration must not put its stale model back
+		storeID := ulid.Make().String()
+		m1, m2 := newLatestTestModel(), newLatestTestModel()
+		inner, backend := newLatestTestBackend(t, time.Minute)
+		started1, release1 := make(chan struct{}), make(chan struct{})
+		started2, release2 := make(chan struct{}), make(chan struct{})
+		gomock.InOrder(
+			inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).DoAndReturn(
+				func(context.Context, string) (*openfgav1.AuthorizationModel, error) {
+					close(started1)
+					<-release1
+					return m1, nil
+				}),
+			inner.EXPECT().WriteAuthorizationModel(gomock.Any(), storeID, m2).Return(nil),
+			inner.EXPECT().FindLatestAuthorizationModel(gomock.Any(), storeID).DoAndReturn(
+				func(context.Context, string) (*openfgav1.AuthorizationModel, error) {
+					close(started2)
+					<-release2
+					return m2, nil
+				}),
+		)
+
+		var wg1, wg2 sync.WaitGroup
+		find := func(wg *sync.WaitGroup) {
+			defer wg.Done()
+			_, err := backend.FindLatestAuthorizationModel(ctx, storeID)
+			assert.NoError(t, err)
+		}
+		wg1.Add(1)
+		go find(&wg1)
+		<-started1
+		require.NoError(t, backend.WriteAuthorizationModel(ctx, storeID, m2))
+		wg2.Add(1)
+		go find(&wg2)
+		select {
+		case <-started2:
+		case <-time.After(2 * time.Second):
+			close(release1)
+			wg1.Wait()
+			wg2.Wait()
+			t.Fatal("lookup after write joined the pre-write lookup")
+		}
+
+		close(release1) // the old lookup finishes while the newer one's entry is registered
+		wg1.Wait()
+		close(release2)
+		wg2.Wait()
+
+		got, err := backend.FindLatestAuthorizationModel(ctx, storeID)
+		require.NoError(t, err)
+		require.Equal(t, m2.GetId(), got.GetId())
+	})
+
+	t.Run("entries_report_their_own_cache_entity_type", func(t *testing.T) {
+		require.Equal(t, "latest_authz_model", (&cachedAuthorizationModel{latest: true}).CacheEntityType())
+		require.Equal(t, "authz_model", (&cachedAuthorizationModel{}).CacheEntityType())
 	})
 
 	t.Run("not_found_is_not_cached", func(t *testing.T) {
