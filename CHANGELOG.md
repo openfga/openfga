@@ -14,6 +14,9 @@ Try to keep listed changes to a concise bulleted list of simple explanations of 
   - Healthy pooled connections being closed when a request is cancelled (since v1.19.0). [issue #3339](https://github.com/openfga/openfga/issues/3339)
   - Rotated client certificates (`sslcert`/`sslkey`) not being used until restart. [issue #3428](https://github.com/openfga/openfga/issues/3428)
 
+### Fixed
+- Fixed `migrate.RunMigrations` failing with `context deadline exceeded` when `MigrationConfig.PingTimeout` is not set, or retrying without a limit when `Timeout` is not set either. An unset `PingTimeout` now uses the default datastore ping timeout, and an unset `Timeout` the default ping retry time, as the `migrate` command does. [#3425](https://github.com/openfga/openfga/issues/3425)
+
 ## [1.23.0] - 2026-11-20
 ### Added
 - Added a typed query AST and a `Querier` interface so backends can run queries as structured statements instead of hand-built SQL. This lays the groundwork for future SQL optimizations. [#3316](https://github.com/openfga/openfga/pull/3316)
