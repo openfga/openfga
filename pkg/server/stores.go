@@ -125,9 +125,15 @@ func (s *Server) ListStores(ctx context.Context, req *openfgav1.ListStoresReques
 		Method:  method,
 	})
 
-	storeIDs, err := s.getAccessibleStores(ctx)
+	storeIDs, restricted, err := s.getAccessibleStores(ctx)
 	if err != nil {
 		return nil, err
+	}
+
+	// A principal allowed to call ListStores can still have access to no store at all.
+	// The datastore reads an empty ID filter as "no filter", so that case is answered here.
+	if restricted && len(storeIDs) == 0 {
+		return &openfgav1.ListStoresResponse{}, nil
 	}
 
 	// even though we have the list of store IDs, we need to call ListStoresQuery to fetch the entire metadata of the store.

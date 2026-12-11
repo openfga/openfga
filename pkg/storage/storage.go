@@ -87,7 +87,8 @@ type ReadAuthorizationModelsOptions struct {
 // ListStoresOptions represents the options that can
 // be used with the ListStores method.
 type ListStoresOptions struct {
-	// IDs is a list of store IDs to filter the results.
+	// IDs is a list of store IDs to filter the results. If left empty no filter is applied,
+	// so callers restricting results to a set of stores must handle the empty set themselves.
 	IDs []string
 	// Name is used to filter the results. If left empty no filter is applied.
 	Name       string
