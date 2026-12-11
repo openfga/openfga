@@ -493,6 +493,12 @@
                     "enum": ["Unix", "ISO8601"],
                     "default": "Unix",
                     "x-env-variable": "OPENFGA_LOG_TIMESTAMP_FORMAT"
+                },
+                "samplingEnabled": {
+                    "description": "Sample repeated log entries. Disabling sampling can increase log volume, does not change log level filtering, and does not guarantee downstream delivery or retention.",
+                    "type": "boolean",
+                    "default": true,
+                    "x-env-variable": "OPENFGA_LOG_SAMPLING_ENABLED"
                 }
             }
         },

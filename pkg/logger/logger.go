@@ -114,6 +114,7 @@ type OptionsLogger struct {
 	level           string
 	timestampFormat string
 	outputPaths     []string
+	samplingEnabled bool
 }
 
 type OptionLogger func(ol *OptionsLogger)
@@ -133,6 +134,12 @@ func WithLevel(level string) OptionLogger {
 func WithTimestampFormat(timestampFormat string) OptionLogger {
 	return func(ol *OptionsLogger) {
 		ol.timestampFormat = timestampFormat
+	}
+}
+
+func WithSamplingEnabled(enabled bool) OptionLogger {
+	return func(ol *OptionsLogger) {
+		ol.samplingEnabled = enabled
 	}
 }
 
@@ -160,6 +167,7 @@ func NewLogger(options ...OptionLogger) (*ZapLogger, error) {
 		format:          "text",
 		timestampFormat: "ISO8601",
 		outputPaths:     []string{"stdout"},
+		samplingEnabled: true,
 	}
 
 	for _, opt := range options {
@@ -178,6 +186,9 @@ func NewLogger(options ...OptionLogger) (*ZapLogger, error) {
 	cfg := zap.NewProductionConfig()
 	cfg.Level = level
 	cfg.OutputPaths = logOptions.outputPaths
+	if !logOptions.samplingEnabled {
+		cfg.Sampling = nil
+	}
 	cfg.EncoderConfig.TimeKey = "timestamp"
 	cfg.EncoderConfig.CallerKey = "" // remove the "caller" field
 	cfg.DisableStacktrace = true

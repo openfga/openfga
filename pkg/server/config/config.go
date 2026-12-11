@@ -253,6 +253,9 @@ type LogConfig struct {
 
 	// Format of the timestamp in the log output (e.g. 'Unix'(default) or 'ISO8601')
 	TimestampFormat string
+
+	// SamplingEnabled controls whether repeated log entries are sampled.
+	SamplingEnabled bool
 }
 
 type TraceConfig struct {
@@ -927,6 +930,7 @@ func DefaultConfig() *Config {
 			Format:          "text",
 			Level:           "info",
 			TimestampFormat: "Unix",
+			SamplingEnabled: true,
 		},
 		Trace: TraceConfig{
 			Enabled: false,
