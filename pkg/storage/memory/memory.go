@@ -327,9 +327,15 @@ func (s *MemoryBackend) read(ctx context.Context, store string, filter storage.R
 			telemetry.TraceError(span, err)
 			return nil, err
 		}
+		if from < 0 {
+			telemetry.TraceError(span, storage.ErrInvalidContinuationToken)
+			return nil, storage.ErrInvalidContinuationToken
+		}
 	}
 
-	if from <= len(matches) {
+	if from >= len(matches) {
+		matches = nil
+	} else {
 		matches = matches[from:]
 	}
 
