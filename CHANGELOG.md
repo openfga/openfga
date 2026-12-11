@@ -8,11 +8,18 @@ Try to keep listed changes to a concise bulleted list of simple explanations of 
 
 ## [Unreleased]
 ### Added
+- Added an opt-in cache for each store's latest authorization model (`--datastore-latest-authorization-model-cache-ttl`, default `0s` = disabled) to skip a datastore lookup on requests without an `authorization_model_id`. Other nodes may serve the previous latest model for up to the TTL after a model write. See [docs/caching.md](docs/caching.md). [#3483](https://github.com/openfga/openfga/pull/3483)
 - Added additional coverage to the check matrix tests, specifically `and` relations combined with `but not` where the leaf is a TTU, userset, or wildcard. [#3446](https://github.com/openfga/openfga/pull/3446)
 
 ### Fixed
 - Fixed requests intermittently failing with `Request Cancelled` when `--shared-iterator-enabled` is set: if the request that started a shared datastore read was cancelled, concurrent requests sharing that read received its cancellation. They now fall back to reading directly. See `pkg/storage/storagewrappers/sharediterator`.
 - Fixed `--shared-iterator-limit` slots leaking when a shared datastore read fails: each failure permanently counted against the limit until restart, eventually causing every read to skip shared iterators. A request whose own deadline expires while waiting on a shared read now reports `Deadline Exceeded` instead of another request's cancellation.
+
+## [1.23.1] - 2026-12-09
+### Fixed
+- Postgres: updated `pgx` to v5.13.0, which fixes: [#3440](https://github.com/openfga/openfga/pull/3440)
+  - Healthy pooled connections being closed when a request is cancelled (since v1.19.0). [issue #3339](https://github.com/openfga/openfga/issues/3339)
+  - Rotated client certificates (`sslcert`/`sslkey`) not being used until restart. [issue #3428](https://github.com/openfga/openfga/issues/3428)
 
 ## [1.23.0] - 2026-11-20
 ### Added
@@ -1791,7 +1798,8 @@ Re-release of `v0.3.5` because the go module proxy cached a prior commit of the 
 - Memory storage adapter implementation
 - Early support for preshared key or OIDC authentication methods
 
-[Unreleased]: https://github.com/openfga/openfga/compare/v1.23.0...HEAD
+[Unreleased]: https://github.com/openfga/openfga/compare/v1.23.1...HEAD
+[1.23.1]: https://github.com/openfga/openfga/compare/v1.23.0...v1.23.1
 [1.23.0]: https://github.com/openfga/openfga/compare/v1.22.1...v1.23.0
 [1.22.1]: https://github.com/openfga/openfga/compare/v1.22.0...v1.22.1
 [1.22.0]: https://github.com/openfga/openfga/compare/v1.21.0...v1.22.0

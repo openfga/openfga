@@ -18,7 +18,7 @@ OpenFGA implements several complementary types of caching:
 **Cache instances:** There are three independent in-memory cache instances:
 
 - **Shared check cache**: backs the query cache, iterator caches, and cache controller. Sized by `OPENFGA_CHECK_CACHE_LIMIT`. This is the cache referenced by the caching flags in the sections below.
-- **Authorization model cache**: caches validated authorization models. Always on; TTL 7 days; sized by `OPENFGA_DATASTORE_MAX_CACHE_SIZE`.
+- **Authorization model cache**: caches validated authorization models, and, if enabled, each store's latest authorization model (see [Latest Authorization Model Cache](#latest-authorization-model-cache)). Always on; TTL 7 days; sized by `OPENFGA_DATASTORE_MAX_CACHE_SIZE`.
 - **Typesystem cache**: caches compiled typesystems derived from authorization models. Always on; TTL 7 days; sized by `OPENFGA_DATASTORE_MAX_TYPESYSTEM_CACHE_SIZE`.
 
 The model and typesystem caches use long TTLs because authorization models are **immutable**: a model update always produces a new model ID, which maps to a new cache key, so existing entries never go stale.
@@ -238,6 +238,16 @@ These two caches are always active and are independent of the caching flags desc
 - **TTL**: 7 days
 - **Why a long TTL**: Authorization models are immutable - creating a new model always produces a new model ID, so existing entries can never go stale.
 - **Size config**: `OPENFGA_DATASTORE_MAX_CACHE_SIZE` / `--datastore-max-cache-size` (default `100000`)
+
+### Latest Authorization Model Cache
+
+- **What it caches**: each store's latest authorization model, stored in the Authorization Model Cache above under a separate short-TTL key. It takes one slot per store from that cache's size limit and does not populate the model-ID entries that explicit `authorization_model_id` requests use.
+- **Why**: a request without an `authorization_model_id` looks up the latest model, and Check and BatchCheck do so twice. Remembering the latest model removes those datastore round trips from per-request latency.
+- **Cache key**: `LATEST_MODEL + storeID`
+- **TTL**: `OPENFGA_DATASTORE_LATEST_AUTHORIZATION_MODEL_CACHE_TTL` / `--datastore-latest-authorization-model-cache-ttl` (default `0s`, disabled). The TTL starts when a lookup begins, so choose one comfortably longer than a datastore lookup.
+- **Invalidation**: a model write on a node drops that node's entry, even if the write returns an error, and a lookup already in flight when the write lands cannot re-cache the previous model. A request that joins such a lookup while it is still running can still receive the previous model. Errors, including "not found", are never cached.
+- **Staleness trade-off**: other nodes may keep returning the previous latest model for up to the TTL after a write; the TTL starts when a lookup begins, so a lookup in flight during the write does not extend it. With a read replica, a lookup that reads stale data can re-cache the previous model for a full TTL, so staleness can last up to the replica lag plus the TTL. Requests that pass an explicit `authorization_model_id` are unaffected. Choose a TTL you can tolerate for new models to become visible.
+- **Consistency preference**: like the other authorization model caches, it is not bypassed by `HIGHER_CONSISTENCY`. Pass an explicit `authorization_model_id` when a request must see a specific model.
 
 ### Typesystem Cache
 

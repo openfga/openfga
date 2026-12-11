@@ -21,6 +21,9 @@ const (
 	DefaultMaxAuthorizationModelSizeInBytes = 256 * 1_024
 	DefaultMaxAuthorizationModelCacheSize   = 100000
 	DefaultMaxTypesystemCacheSize           = 100000
+
+	DefaultLatestAuthorizationModelCacheTTL = 0
+
 	DefaultChangelogHorizonOffset           = 0
 	DefaultResolveNodeLimit                 = 25
 	DefaultResolveNodeBreadthLimit          = 10
@@ -145,6 +148,9 @@ type DatastoreConfig struct {
 
 	// MaxTypesystemCacheSize is the maximum number of type system models that will be cached in memory
 	MaxTypesystemCacheSize int
+
+	// LatestAuthorizationModelCacheTTL is how long a store's latest authorization model is cached; 0 disables it.
+	LatestAuthorizationModelCacheTTL time.Duration
 
 	// MaxOpenConns is the maximum number of open connections to the database.
 	MaxOpenConns int
@@ -558,6 +564,10 @@ func (cfg *Config) VerifyServerSettings() error {
 		return errors.New("datastore MinOpenConns must not be less than datastore MinIdleConns")
 	}
 
+	if cfg.Datastore.LatestAuthorizationModelCacheTTL < 0 {
+		return errors.New("datastore latestAuthorizationModelCacheTTL must be a non-negative time duration")
+	}
+
 	if cfg.Datastore.PingTimeout <= 0 {
 		return errors.New("datastore PingTimeout must be greater than 0")
 	}
@@ -879,9 +889,12 @@ func DefaultConfig() *Config {
 		RequestDurationDatastoreQueryCountBuckets: []string{"50", "200"},
 		RequestDurationDispatchCountBuckets:       []string{"50", "200"},
 		Datastore: DatastoreConfig{
-			Engine:                  "memory",
-			MaxCacheSize:            DefaultMaxAuthorizationModelCacheSize,
-			MaxTypesystemCacheSize:  DefaultMaxTypesystemCacheSize,
+			Engine:                 "memory",
+			MaxCacheSize:           DefaultMaxAuthorizationModelCacheSize,
+			MaxTypesystemCacheSize: DefaultMaxTypesystemCacheSize,
+
+			LatestAuthorizationModelCacheTTL: DefaultLatestAuthorizationModelCacheTTL,
+
 			MinIdleConns:            0,
 			MaxIdleConns:            10,
 			MinOpenConns:            0,
