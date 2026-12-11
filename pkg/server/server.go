@@ -1181,25 +1181,28 @@ func (s *Server) checkCreateStoreAuthz(ctx context.Context) error {
 }
 
 // getAccessibleStores checks whether the caller has permission to list stores and if so,
-// returns the list of stores that the user has access to.
-func (s *Server) getAccessibleStores(ctx context.Context) ([]string, error) {
+// returns the list of stores that the user has access to. The second return value reports
+// whether that list restricts the response: it is false when no access control filter
+// applies and every store may be listed, and true when the list is the complete set of
+// stores the principal can see, including when it is empty.
+func (s *Server) getAccessibleStores(ctx context.Context) ([]string, bool, error) {
 	if authclaims.SkipAuthzCheckFromContext(ctx) {
-		return nil, nil
+		return nil, false, nil
 	}
 
 	err := s.authorizer.AuthorizeListStores(ctx)
 	if err != nil {
 		s.logger.Info("authorization failed", zap.Error(err))
-		return nil, authz.ErrUnauthorizedResponse
+		return nil, false, authz.ErrUnauthorizedResponse
 	}
 
 	stores, err := s.authorizer.ListAuthorizedStores(ctx)
 	if err != nil {
 		s.logger.Info("authorization failed", zap.Error(err))
-		return nil, authz.ErrUnauthorizedResponse
+		return nil, false, authz.ErrUnauthorizedResponse
 	}
 
-	return stores, nil
+	return stores, s.authorizer.AccessControlStoreID() != "", nil
 }
 
 func (s *Server) getCheckResolverOptions() ([]graph.CachedCheckResolverOpt, []graph.DispatchThrottlingCheckResolverOpt) {
