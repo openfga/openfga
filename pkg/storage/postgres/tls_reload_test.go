@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -129,8 +130,23 @@ func (s *fakePostgres) serve(conn net.Conn) {
 	}
 
 	backend := pgproto3.NewBackend(tlsConn, tlsConn)
-	if _, err := backend.ReceiveStartupMessage(); err != nil {
+	startup, err := backend.ReceiveStartupMessage()
+	if err != nil {
 		return
+	}
+	// Like a real server, reject pool settings, which only the client understands.
+	if msg, ok := startup.(*pgproto3.StartupMessage); ok {
+		for name := range msg.Parameters {
+			if strings.HasPrefix(name, "pool_") {
+				backend.Send(&pgproto3.ErrorResponse{
+					Severity: "FATAL",
+					Code:     "42704",
+					Message:  fmt.Sprintf("unrecognized configuration parameter %q", name),
+				})
+				_ = backend.Flush()
+				return
+			}
+		}
 	}
 	backend.Send(&pgproto3.AuthenticationOk{})
 	backend.Send(&pgproto3.ReadyForQuery{TxStatus: 'I'})
