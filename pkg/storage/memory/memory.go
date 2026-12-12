@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"slices"
 	"sort"
@@ -267,6 +268,10 @@ func (s *MemoryBackend) ReadChanges(ctx context.Context, store string, filter st
 		return nil, "", storage.ErrNotFound
 	}
 
+	slices.SortFunc(allChanges, func(a, b *tupleChangeRec) int {
+		return a.Ulid.Compare(b.Ulid)
+	})
+
 	pageSize := storage.DefaultPageSize
 	if options.Pagination.PageSize > 0 {
 		pageSize = options.Pagination.PageSize
@@ -365,7 +370,7 @@ func (s *MemoryBackend) Write(ctx context.Context, store string, deletes storage
 	}
 
 	var records []*storage.TupleRecord
-	entropy := ulid.DefaultEntropy()
+	entropy := ulid.Monotonic(rand.Reader, 0)
 Delete:
 	for _, tr := range s.tuples[store] {
 		t := tr.AsTuple()
@@ -420,7 +425,7 @@ Write:
 			User:             t.GetUser(),
 			ConditionName:    conditionName,
 			ConditionContext: conditionContext,
-			Ulid:             ulid.MustNew(ulid.Timestamp(now.AsTime()), ulid.DefaultEntropy()).String(),
+			Ulid:             ulid.MustNew(ulid.Timestamp(now.AsTime()), entropy).String(),
 			InsertedAt:       now.AsTime(),
 		})
 
