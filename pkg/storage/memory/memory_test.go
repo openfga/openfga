@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -358,4 +359,44 @@ func TestFindTupleKey(t *testing.T) {
 			require.Equal(t, test.found, found)
 		})
 	}
+}
+
+func TestListStoresAfterDeletingAListedStore(t *testing.T) {
+	ctx := context.Background()
+	ds := New()
+	t.Cleanup(ds.Close)
+
+	ids := []string{ulid.Make().String(), ulid.Make().String(), ulid.Make().String()}
+	slices.Sort(ids)
+	for i, id := range ids {
+		_, err := ds.CreateStore(ctx, &openfgav1.Store{Id: id, Name: "store-" + strconv.Itoa(i)})
+		require.NoError(t, err)
+	}
+
+	page, token, err := ds.ListStores(ctx, storage.ListStoresOptions{
+		Pagination: storage.NewPaginationOptions(1, ""),
+	})
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	require.Equal(t, ids[0], page[0].GetId())
+	require.NotEmpty(t, token)
+
+	// Deleting a store from an earlier page must not skip a store on the next one.
+	require.NoError(t, ds.DeleteStore(ctx, ids[0]))
+
+	page, token, err = ds.ListStores(ctx, storage.ListStoresOptions{
+		Pagination: storage.NewPaginationOptions(1, token),
+	})
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	require.Equal(t, ids[1], page[0].GetId())
+	require.NotEmpty(t, token)
+
+	page, token, err = ds.ListStores(ctx, storage.ListStoresOptions{
+		Pagination: storage.NewPaginationOptions(1, token),
+	})
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	require.Equal(t, ids[2], page[0].GetId())
+	require.Empty(t, token)
 }
