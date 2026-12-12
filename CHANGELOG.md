@@ -12,7 +12,7 @@ Try to keep listed changes to a concise bulleted list of simple explanations of 
 - Added additional coverage to the check matrix tests, specifically `and` relations combined with `but not` where the leaf is a TTU, userset, or wildcard. [#3446](https://github.com/openfga/openfga/pull/3446)
 
 ### Fixed
-- Postgres: a rotated root CA file (`sslrootcert`) is now used by new connections without a restart. If the file can't be read, the last CA loaded stays in use and a warning is logged. Set `--datastore-conn-max-lifetime` so that existing connections are replaced too. [issue #3428](https://github.com/openfga/openfga/issues/3428)
+- Postgres: a rotated root CA file (`sslrootcert`) is now used by new connections without a restart. If the file can't be read, the last CA loaded stays in use and a warning is logged. Set `--datastore-conn-max-lifetime` so that existing connections are replaced too. [#3488](https://github.com/openfga/openfga/pull/3488)
 
 ### Security
 - Addressed [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051) by updating `golang.org/x/net` to v0.64.0 and `golang.org/x/term` to v0.48.0, and moved the build toolchain and Docker builder image to Go 1.27.5.
@@ -21,7 +21,7 @@ Try to keep listed changes to a concise bulleted list of simple explanations of 
 ### Fixed
 - Postgres: updated `pgx` to v5.13.0, which fixes: [#3440](https://github.com/openfga/openfga/pull/3440)
   - Healthy pooled connections being closed when a request is cancelled (since v1.19.0). [issue #3339](https://github.com/openfga/openfga/issues/3339)
-  - Rotated client certificates (`sslcert`/`sslkey`) not being used until restart. [issue #3428](https://github.com/openfga/openfga/issues/3428)
+  - Rotated client certificates (`sslcert`/`sslkey`) not being used until restart. [#3488](https://github.com/openfga/openfga/pull/3488)
 
 ## [1.23.0] - 2026-11-20
 ### Added
