@@ -45,7 +45,6 @@ type listObjectsTestCase struct {
 	minimumResultsExpected uint32
 	listObjectsDeadline    time.Duration // 10 seconds if not set
 	readTuplesDelay        time.Duration // if set, purposely use a slow storage to slow down read and simulate timeout
-	useCheckCache          bool
 }
 
 func TestListObjects(t *testing.T, ds storage.OpenFGADatastore) {
@@ -80,7 +79,6 @@ func runListObjectsTests(t *testing.T, ds storage.OpenFGADatastore, passedInOpts
 			maxResults:             0,
 			minimumResultsExpected: 3,
 			allResults:             []string{"repo:1", "repo:2", "repo:3"},
-			useCheckCache:          false,
 		},
 		{
 			name: "max_results_equal_2_with_simple_model",
@@ -104,7 +102,6 @@ func runListObjectsTests(t *testing.T, ds storage.OpenFGADatastore, passedInOpts
 			maxResults:             2,
 			minimumResultsExpected: 2,
 			allResults:             []string{"repo:1", "repo:2", "repo:3"},
-			useCheckCache:          false,
 		},
 		{
 			name: "max_results_with_model_that_uses_exclusion",
@@ -129,7 +126,6 @@ func runListObjectsTests(t *testing.T, ds storage.OpenFGADatastore, passedInOpts
 			maxResults:             2,
 			minimumResultsExpected: 2,
 			allResults:             []string{"org:1", "org:2", "org:3"},
-			useCheckCache:          false,
 		},
 		{
 			name: "max_results_with_model_that_uses_exclusion_and_one_object_is_a_false_candidate",
@@ -154,7 +150,6 @@ func runListObjectsTests(t *testing.T, ds storage.OpenFGADatastore, passedInOpts
 			maxResults:             2,
 			minimumResultsExpected: 2,
 			allResults:             []string{"org:1", "org:3"},
-			useCheckCache:          false,
 		},
 		{
 			name: "respects_when_schema_1_1_and_maxresults_is_higher_than_actual_result_length",
@@ -175,7 +170,6 @@ func runListObjectsTests(t *testing.T, ds storage.OpenFGADatastore, passedInOpts
 			maxResults:             2,
 			minimumResultsExpected: 1,
 			allResults:             []string{"team:1"},
-			useCheckCache:          false,
 		},
 		{
 			name: "respects_max_results_when_deadline_timeout_and_returns_no_error_and_no_results",
@@ -199,10 +193,9 @@ func runListObjectsTests(t *testing.T, ds storage.OpenFGADatastore, passedInOpts
 			allResults:          []string{},
 			listObjectsDeadline: 1 * time.Second,
 			readTuplesDelay:     2 * time.Second, // We are mocking the ds to slow down the read call and simulate timeout
-			useCheckCache:       false,
 		},
 		{
-			name: "list_object_use_check_cache",
+			name: "max_results_with_contextual_tuples",
 			model: `
 				model
 					schema 1.1
@@ -223,8 +216,6 @@ func runListObjectsTests(t *testing.T, ds storage.OpenFGADatastore, passedInOpts
 			maxResults:             2,
 			minimumResultsExpected: 2,
 			allResults:             []string{"repo:1", "repo:2", "repo:3"},
-			// when we use cache, the regular_endpoint should pick up the cached value from the streaming_endpoint run
-			useCheckCache: true,
 		},
 		{
 			name: "condition_with_tuples",
@@ -266,7 +257,6 @@ func runListObjectsTests(t *testing.T, ds storage.OpenFGADatastore, passedInOpts
 			maxResults:             1,
 			minimumResultsExpected: 1,
 			allResults:             []string{"document:1"},
-			useCheckCache:          false,
 		},
 		{
 			name: "condition_with_contextual_tuples",
@@ -310,7 +300,6 @@ func runListObjectsTests(t *testing.T, ds storage.OpenFGADatastore, passedInOpts
 			maxResults:             1,
 			minimumResultsExpected: 1,
 			allResults:             []string{"document:1"},
-			useCheckCache:          false,
 		},
 		{
 			name: "condition_with_tuples_and_contextual_tuples",
@@ -373,7 +362,6 @@ func runListObjectsTests(t *testing.T, ds storage.OpenFGADatastore, passedInOpts
 			maxResults:             2,
 			minimumResultsExpected: 2,
 			allResults:             []string{"document:1", "document:2"},
-			useCheckCache:          false,
 		},
 		{
 			name: "condition_with_tuples_and_contextual_tuples_and_context",
@@ -437,7 +425,6 @@ func runListObjectsTests(t *testing.T, ds storage.OpenFGADatastore, passedInOpts
 			maxResults:             4,
 			minimumResultsExpected: 4,
 			allResults:             []string{"document:1", "document:2", "document:3", "document:4"},
-			useCheckCache:          false,
 		},
 		{
 			name: "condition_in_ttu_relationships",
@@ -469,7 +456,6 @@ func runListObjectsTests(t *testing.T, ds storage.OpenFGADatastore, passedInOpts
 			context:                testutils.MustNewStruct(t, map[string]interface{}{"x": 50}),
 			minimumResultsExpected: 1,
 			allResults:             []string{"document:1"},
-			useCheckCache:          false,
 		},
 	}
 
@@ -513,15 +499,7 @@ func runListObjectsTests(t *testing.T, ds storage.OpenFGADatastore, passedInOpts
 				opts = append(opts, commands.WithListObjectsDeadline(test.listObjectsDeadline))
 			}
 
-			var localCheckOpts []graph.LocalCheckerOption
-			cacheOpts := []graph.CachedCheckResolverOpt{
-				graph.WithCacheTTL(10 * time.Second),
-			}
-			checkBuilderOpts := []graph.CheckResolverOrderedBuilderOpt{
-				graph.WithCachedCheckResolverOpts(test.useCheckCache, cacheOpts...),
-				graph.WithLocalCheckerOpts(localCheckOpts...),
-			}
-			checkResolver, closer, err := graph.NewOrderedCheckResolvers(checkBuilderOpts...).Build()
+			checkResolver, closer, err := graph.NewOrderedCheckResolvers().Build()
 			require.NoError(t, err)
 			t.Cleanup(closer)
 
