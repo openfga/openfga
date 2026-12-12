@@ -21,7 +21,7 @@ Try to keep listed changes to a concise bulleted list of simple explanations of 
 ### Fixed
 - Postgres: updated `pgx` to v5.13.0, which fixes: [#3440](https://github.com/openfga/openfga/pull/3440)
   - Healthy pooled connections being closed when a request is cancelled (since v1.19.0). [issue #3339](https://github.com/openfga/openfga/issues/3339)
-  - Rotated client certificates (`sslcert`/`sslkey`) not being used until restart. [#3488](https://github.com/openfga/openfga/pull/3488)
+  - Rotated client certificates (`sslcert`/`sslkey`) not being used until restart. [issue #3428](https://github.com/openfga/openfga/issues/3428)
 
 ## [1.23.0] - 2026-11-20
 ### Added
