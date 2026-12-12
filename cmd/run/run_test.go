@@ -1663,6 +1663,47 @@ func TestParseConfigLatestAuthorizationModelCacheTTLFromEnv(t *testing.T) {
 	require.Equal(t, 9*time.Second, cfg.Datastore.LatestAuthorizationModelCacheTTL)
 }
 
+func TestParseConfigAuthnOIDCIssuerCAFileFromFlag(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	util.PrepareTempConfigDir(t)
+
+	runCmd := NewRunCommand()
+	runCmd.RunE = func(cmd *cobra.Command, _ []string) error {
+		return nil
+	}
+
+	rootCmd := cmd.NewRootCommand()
+	rootCmd.AddCommand(runCmd)
+	rootCmd.SetArgs([]string{"run", "--authn-oidc-issuer-ca-file", "/etc/openfga/issuer-ca.pem"})
+	require.NoError(t, rootCmd.Execute())
+
+	cfg, err := ReadConfig()
+	require.NoError(t, err)
+	require.Equal(t, "/etc/openfga/issuer-ca.pem", cfg.Authn.IssuerCAFile)
+}
+
+func TestParseConfigAuthnOIDCIssuerCAFileFromEnv(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	util.PrepareTempConfigDir(t)
+	t.Setenv("OPENFGA_AUTHN_OIDC_ISSUER_CA_FILE", "/run/secrets/issuer-ca.pem")
+
+	runCmd := NewRunCommand()
+	runCmd.RunE = func(cmd *cobra.Command, _ []string) error {
+		return nil
+	}
+
+	rootCmd := cmd.NewRootCommand()
+	rootCmd.AddCommand(runCmd)
+	rootCmd.SetArgs([]string{"run"})
+	require.NoError(t, rootCmd.Execute())
+
+	cfg, err := ReadConfig()
+	require.NoError(t, err)
+	require.Equal(t, "/run/secrets/issuer-ca.pem", cfg.Authn.IssuerCAFile)
+}
+
 func TestRunCommandConfigIsMerged(t *testing.T) {
 	config := `datastore:
     engine: postgres
