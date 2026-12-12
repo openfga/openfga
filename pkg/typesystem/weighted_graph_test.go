@@ -818,9 +818,10 @@ func TestConstructUserset(t *testing.T) {
 		require.NotNil(t, innerUnion)
 		innerUnionUserset := innerUnion.Union
 		require.NotNil(t, innerUnionUserset)
-		require.Len(t, innerUnionUserset.GetChild(), 2)
-		var relationName []string
-		for _, child := range innerUnionUserset.GetChild() {
+		innerUnionChildren := innerUnionUserset.GetChild()
+		require.Len(t, innerUnionChildren, 2)
+		relationName := make([]string, 0, len(innerUnionChildren))
+		for _, child := range innerUnionChildren {
 			cu := child.GetUserset()
 			require.NotNil(t, cu)
 			cr := cu.(*openfgav1.Userset_ComputedUserset)
@@ -869,9 +870,10 @@ func TestConstructUserset(t *testing.T) {
 		require.NotNil(t, innerIntersection)
 		innerIntersectionUserset := innerIntersection.Intersection
 		require.NotNil(t, innerIntersectionUserset)
-		require.Len(t, innerIntersectionUserset.GetChild(), 2)
-		var relationName []string
-		for _, child := range innerIntersectionUserset.GetChild() {
+		innerIntersectionChildren := innerIntersectionUserset.GetChild()
+		require.Len(t, innerIntersectionChildren, 2)
+		relationName := make([]string, 0, len(innerIntersectionChildren))
+		for _, child := range innerIntersectionChildren {
 			cu := child.GetUserset()
 			require.NotNil(t, cu)
 			cr := cu.(*openfgav1.Userset_ComputedUserset)
