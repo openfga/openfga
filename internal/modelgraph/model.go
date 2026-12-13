@@ -89,11 +89,9 @@ func (m *AuthorizationModelGraph) FlattenNode(node *authzGraph.WeightedAuthoriza
 		return nil, ErrGraphError
 	}
 
-	stack := make([]*authzGraph.WeightedAuthorizationModelEdge, len(edges))
-
-	// copy the edges to the stack to avoid mutating the source edge slice
+	// Clone the edges into the stack to avoid mutating the source edge slice
 	// when reversing the sort order.
-	copy(stack, edges)
+	stack := slices.Clone(edges)
 
 	// reverse the stack order to preserve DFS order
 	slices.Reverse(stack)

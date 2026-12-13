@@ -230,7 +230,7 @@ func TestQueue(t *testing.T) {
 				expected = make([]int, 0, tc.capacity)
 				for i := tc.capacity; i > 0; i-- {
 					p.Send(context.Background(), i)
-					expected = append(expected, i)
+					expected = append(expected, i) //nolint:makezero // expected was reset to zero length above.
 				}
 
 				p.Close()
