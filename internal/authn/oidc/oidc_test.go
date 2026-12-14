@@ -834,6 +834,19 @@ func TestRemoteOidcAuthenticator_Authenticate_ES256(t *testing.T) {
 		require.Equal(t, "openfga client", principal.Subject)
 	})
 
+	t.Run("rejected_when_built_without_constructor", func(t *testing.T) {
+		// A nil allowlist makes golang-jwt skip the alg check, so Authenticate
+		// has to fall back to the defaults.
+		oidc := &RemoteOidcAuthenticator{
+			MainIssuer:     "right_issuer",
+			Audience:       "right_audience",
+			ClientIDClaims: []string{"azp", "client_id"},
+		}
+		require.NoError(t, fetchJWKs(oidc))
+		_, err := oidc.Authenticate(generateContext(signed))
+		require.ErrorContains(t, err, "invalid claims")
+	})
+
 	t.Run("rs256_tokens_rejected_when_only_ES256_configured", func(t *testing.T) {
 		// The JWKS holds the matching RSA key, so only the algorithm allowlist can reject the token.
 		rsaPrivateKey, rsaPublicKey := generateJWTSignatureKeys()

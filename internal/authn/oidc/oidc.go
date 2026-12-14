@@ -121,8 +121,14 @@ func (oidc *RemoteOidcAuthenticator) Authenticate(requestContext context.Context
 		return nil, authn.ErrMissingBearerToken
 	}
 
+	// golang-jwt skips the alg check when the list is nil, so fall back to the
+	// defaults for an authenticator that wasn't built with the constructor.
+	validMethods := oidc.ValidSigningAlgorithms
+	if len(validMethods) == 0 {
+		validMethods = DefaultSigningAlgorithms
+	}
 	options := []jwt.ParserOption{
-		jwt.WithValidMethods(oidc.ValidSigningAlgorithms),
+		jwt.WithValidMethods(validMethods),
 		jwt.WithIssuedAt(),
 		jwt.WithExpirationRequired(),
 	}
