@@ -229,7 +229,7 @@ func TestResolveSampler(t *testing.T) {
 
 func TestNewSpanExporter(t *testing.T) {
 	t.Run("noop_does_not_need_a_collector", func(t *testing.T) {
-		// nothing listens here, so the otlp exporter would fail to connect
+		// nothing listens here: noop never builds the otlp exporter, so nothing dials this endpoint
 		exp, err := newSpanExporter(&customTracer{exporter: ExporterNoop, endpoint: "localhost:1", insecure: true})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)

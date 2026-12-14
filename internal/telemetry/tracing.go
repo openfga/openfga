@@ -183,11 +183,16 @@ func MustNewTracerProvider(opts ...TracerOption) *sdktrace.TracerProvider {
 		panic(err)
 	}
 
-	tp := sdktrace.NewTracerProvider(
+	providerOpts := []sdktrace.TracerProviderOption{
 		sdktrace.WithSampler(ResolveSampler(tracer.sampler, tracer.samplingRatio)),
 		sdktrace.WithResource(res),
-		sdktrace.WithSpanProcessor(sdktrace.NewBatchSpanProcessor(exp)),
-	)
+	}
+	// Spans are still recorded and get trace IDs without a span processor, so skip the batch
+	// processor for noop instead of queueing every span only to drop it.
+	if _, isNoop := exp.(noopExporter); !isNoop {
+		providerOpts = append(providerOpts, sdktrace.WithSpanProcessor(sdktrace.NewBatchSpanProcessor(exp)))
+	}
+	tp := sdktrace.NewTracerProvider(providerOpts...)
 
 	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}))
 
