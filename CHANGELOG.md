@@ -10,6 +10,7 @@ Try to keep listed changes to a concise bulleted list of simple explanations of 
 ### Added
 - Added an opt-in cache for each store's latest authorization model (`--datastore-latest-authorization-model-cache-ttl`, default `0s` = disabled) to skip a datastore lookup on requests without an `authorization_model_id`. Other nodes may serve the previous latest model for up to the TTL after a model write. See [docs/caching.md](docs/caching.md). [#3483](https://github.com/openfga/openfga/pull/3483)
 - Added additional coverage to the check matrix tests, specifically `and` relations combined with `but not` where the leaf is a TTU, userset, or wildcard. [#3446](https://github.com/openfga/openfga/pull/3446)
+- Added `trace.otlp.exporter` (`--trace-otlp-exporter` / `OPENFGA_TRACE_OTLP_EXPORTER`) to pick the span exporter. It defaults to `otlp`. Setting it to `noop` keeps tracing on, so trace context is propagated and trace IDs show up in logs, without needing an OTLP collector. [#3411](https://github.com/openfga/openfga/pull/3411)
 
 ### Changed
 - `changelogHorizonOffset` (`--changelog-horizon-offset`, `OPENFGA_CHANGELOG_HORIZON_OFFSET`) now also accepts a duration such as `30s`, allowing sub-minute offsets. A bare integer still means minutes, so existing configurations are unchanged. Integers from flags, environment variables and quoted YAML strings are parsed as decimal, so `0x10` is no longer accepted and `010` now means 10, not 8. Unquoted YAML numbers keep the YAML decoder's interpretation (`010` is still 8). Negative values and durations that are not a whole number of milliseconds are now rejected. [#3474](https://github.com/openfga/openfga/pull/3474)
@@ -29,7 +30,6 @@ Try to keep listed changes to a concise bulleted list of simple explanations of 
 - Added a typed query AST and a `Querier` interface so backends can run queries as structured statements instead of hand-built SQL. This lays the groundwork for future SQL optimizations. [#3316](https://github.com/openfga/openfga/pull/3316)
   - **Breaking change:** This only applies if you use openfga as a library **and** implement a custom `RelationshipTupleReader`. The interface now has a `Querier` method which must be implemented (see `pkg/storage/adapter`). Returning `nil` is safe (especially for non-SQL datastores) but skips future SQL optimizations.
 - Implemented the `Querier` interface for SQLite. [#3322](https://github.com/openfga/openfga/pull/3322)
-- Added `trace.otlp.exporter` (`--trace-otlp-exporter` / `OPENFGA_TRACE_OTLP_EXPORTER`) to pick the span exporter. It defaults to `otlp`. Setting it to `noop` keeps tracing on, so trace context is propagated and trace IDs show up in logs, without needing an OTLP collector. [#3411](https://github.com/openfga/openfga/pull/3411)
 
 ### Changed
 - Moved the CEL dependency from `github.com/google/cel-go` to its new module path `cel.dev/cel-go` (v0.33.2), as the upstream project has relocated to `github.com/cel-expr/cel-go`. Condition compilation errors no longer end with ` (in container '')`. [#3391](https://github.com/openfga/openfga/pull/3391)
