@@ -12,15 +12,11 @@ const (
 	RewriteUnion
 	RewriteIntersection
 	RewriteExclusion
-	RewriteUserset
-	RewriteTupleToUserset
-	RewriteConstTrue
 )
 
 type RewriteNode struct {
 	Kind             RewriteKind
 	Relation         string
-	TuplesetRelation string
 	SubjectType      string
 	SubjectRelation  string
 	Condition        string
@@ -64,7 +60,6 @@ func (s *Subproblem) WriteTo(b *keys.Builder) {
 	for _, n := range s.Rewrite {
 		b.EncodeByte(byte(n.Kind))
 		b.EncodeString(n.Relation)
-		b.EncodeString(n.TuplesetRelation)
 		b.EncodeString(n.SubjectType)
 		b.EncodeString(n.SubjectRelation)
 		b.EncodeString(n.Condition)
