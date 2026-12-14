@@ -883,8 +883,9 @@ func TestPostgresDatastore_ReadPageWithUserFiltering(t *testing.T) {
 
 	store := ulid.Make().String()
 
-	// Create multiple tuples with same user type for pagination testing
-	var tuples []*openfgav1.TupleKey
+	// Create multiple tuples with same user type for pagination testing.
+	// Capacity of 20 because group1 and group2 will have 10 tuples each.
+	tuples := make([]*openfgav1.TupleKey, 0, 20)
 	for i := range 10 {
 		tuples = append(tuples, &openfgav1.TupleKey{
 			Object:   "doc:group1",
@@ -1129,32 +1130,32 @@ func TestReadFilterWithConditions(t *testing.T) {
 	require.NoError(t, err)
 	defer ds.Close()
 
-	var writeItems [][]interface{}
-	writeItems = append(writeItems, []interface{}{
-		"store",
-		"folder",
-		"2021-budget",
-		"owner",
-		"user:anne",
-		"user",
-		"cond1",
-		"",
-		ulid.Make().String(),
-		sq.Expr("NOW()"),
-	})
-
-	writeItems = append(writeItems, []interface{}{
-		"store",
-		"folder",
-		"2022-budget",
-		"owner",
-		"user:anne",
-		"user",
-		"",
-		"",
-		ulid.Make().String(),
-		sq.Expr("NOW()"),
-	})
+	writeItems := [][]interface{}{
+		{
+			"store",
+			"folder",
+			"2021-budget",
+			"owner",
+			"user:anne",
+			"user",
+			"cond1",
+			"",
+			ulid.Make().String(),
+			sq.Expr("NOW()"),
+		},
+		{
+			"store",
+			"folder",
+			"2022-budget",
+			"owner",
+			"user:anne",
+			"user",
+			"",
+			"",
+			ulid.Make().String(),
+			sq.Expr("NOW()"),
+		},
+	}
 
 	err = executeWriteTuples(ctx, ds.primaryDB, writeItems)
 	require.NoError(t, err)
@@ -1794,19 +1795,20 @@ func TestExecuteWriteTuples(t *testing.T) {
 		mockPgxExec := mocks.NewMockPgxExec(ctrl)
 		mockPgxExec.EXPECT().Exec(gomock.Any(), gomock.Any(), gomock.Any()).Return(pgconn.NewCommandTag("INSERT 1"), nil)
 
-		writeItems := [][]interface{}{}
-		writeItems = append(writeItems, []interface{}{
-			"storeID",
-			"objectType1",
-			"objectID1",
-			"rel1",
-			"user1",
-			"userType",
-			"",
-			"",
-			"1234",
-			sq.Expr("NOW()"), // missing time
-		})
+		writeItems := [][]interface{}{
+			{
+				"storeID",
+				"objectType1",
+				"objectID1",
+				"rel1",
+				"user1",
+				"userType",
+				"",
+				"",
+				"1234",
+				sq.Expr("NOW()"), // missing time
+			},
+		}
 		err := executeWriteTuples(context.Background(), mockPgxExec, writeItems)
 		require.NoError(t, err)
 	})
@@ -1816,19 +1818,20 @@ func TestExecuteWriteTuples(t *testing.T) {
 		mockPgxExec := mocks.NewMockPgxExec(ctrl)
 		mockPgxExec.EXPECT().Exec(gomock.Any(), gomock.Any(), gomock.Any()).Return(pgconn.NewCommandTag(""), fmt.Errorf("duplicate key value"))
 
-		writeItems := [][]interface{}{}
-		writeItems = append(writeItems, []interface{}{
-			"storeID",
-			"objectType1",
-			"objectID1",
-			"rel1",
-			"user1",
-			"userType",
-			"",
-			"",
-			"1234",
-			sq.Expr("NOW()"),
-		})
+		writeItems := [][]interface{}{
+			{
+				"storeID",
+				"objectType1",
+				"objectID1",
+				"rel1",
+				"user1",
+				"userType",
+				"",
+				"",
+				"1234",
+				sq.Expr("NOW()"),
+			},
+		}
 		err := executeWriteTuples(context.Background(), mockPgxExec, writeItems)
 		require.ErrorIs(t, err, storage.ErrWriteConflictOnInsert)
 	})
@@ -1838,19 +1841,20 @@ func TestExecuteWriteTuples(t *testing.T) {
 		mockPgxExec := mocks.NewMockPgxExec(ctrl)
 		mockPgxExec.EXPECT().Exec(gomock.Any(), gomock.Any(), gomock.Any()).Return(pgconn.NewCommandTag(""), fmt.Errorf("error"))
 
-		writeItems := [][]interface{}{}
-		writeItems = append(writeItems, []interface{}{
-			"storeID",
-			"objectType1",
-			"objectID1",
-			"rel1",
-			"user1",
-			"userType",
-			"",
-			"",
-			"1234",
-			sq.Expr("NOW()"),
-		})
+		writeItems := [][]interface{}{
+			{
+				"storeID",
+				"objectType1",
+				"objectID1",
+				"rel1",
+				"user1",
+				"userType",
+				"",
+				"",
+				"1234",
+				sq.Expr("NOW()"),
+			},
+		}
 		err := executeWriteTuples(context.Background(), mockPgxExec, writeItems)
 		require.ErrorContains(t, err, "sql error: error")
 	})
@@ -1870,19 +1874,20 @@ func TestExecuteInsertChanges(t *testing.T) {
 		mockPgxExec := mocks.NewMockPgxExec(ctrl)
 		mockPgxExec.EXPECT().Exec(gomock.Any(), gomock.Any(), gomock.Any()).Return(pgconn.NewCommandTag("INSERT 1"), nil)
 
-		writeItems := [][]interface{}{}
-		writeItems = append(writeItems, []interface{}{
-			"storeID",
-			"objectType1",
-			"objectID1",
-			"rel1",
-			"user1",
-			"userType",
-			"",
-			"",
-			"1234",
-			sq.Expr("NOW()"), // missing time
-		})
+		writeItems := [][]interface{}{
+			{
+				"storeID",
+				"objectType1",
+				"objectID1",
+				"rel1",
+				"user1",
+				"userType",
+				"",
+				"",
+				"1234",
+				sq.Expr("NOW()"), // missing time
+			},
+		}
 		err := executeInsertChanges(context.Background(), mockPgxExec, writeItems)
 		require.NoError(t, err)
 	})
@@ -1893,19 +1898,20 @@ func TestExecuteInsertChanges(t *testing.T) {
 		mockPgxExec := mocks.NewMockPgxExec(ctrl)
 		mockPgxExec.EXPECT().Exec(gomock.Any(), gomock.Any(), gomock.Any()).Return(pgconn.NewCommandTag(""), fmt.Errorf("error"))
 
-		writeItems := [][]interface{}{}
-		writeItems = append(writeItems, []interface{}{
-			"storeID",
-			"objectType1",
-			"objectID1",
-			"rel1",
-			"user1",
-			"userType",
-			"",
-			"",
-			"1234",
-			sq.Expr("NOW()"),
-		})
+		writeItems := [][]interface{}{
+			{
+				"storeID",
+				"objectType1",
+				"objectID1",
+				"rel1",
+				"user1",
+				"userType",
+				"",
+				"",
+				"1234",
+				sq.Expr("NOW()"),
+			},
+		}
 		err := executeInsertChanges(context.Background(), mockPgxExec, writeItems)
 		require.ErrorContains(t, err, "sql error: error")
 	})

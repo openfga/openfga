@@ -131,9 +131,10 @@ func setupCheckServer(t *testing.T, modelDSL string, tuples []*openfgav1.TupleKe
 
 	_, ds, _ := util.MustBootstrapDatastore(t, "memory")
 
-	defaultOpts := []OpenFGAServiceV1Option{
-		WithDatastore(ds),
-	}
+	// Capacity of 1+len(opts), i.e., number of options + 1 for the datastore option to avoid reallocations when
+	// appending.
+	defaultOpts := make([]OpenFGAServiceV1Option, 0, 1+len(opts))
+	defaultOpts = append(defaultOpts, WithDatastore(ds))
 	defaultOpts = append(defaultOpts, opts...)
 
 	s := MustNewServerWithOpts(defaultOpts...)
