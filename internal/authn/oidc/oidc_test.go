@@ -19,6 +19,7 @@ import (
 
 	"github.com/MicahParks/keyfunc/v2"
 	jwt "github.com/golang-jwt/jwt/v5"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/metadata"
 
@@ -1045,4 +1046,76 @@ func TestRemoteOidcAuthenticator_TokenWithoutKidSeveralKeysWithoutKid(t *testing
 		_, err = authenticator.Authenticate(generateContext(generateJWTWithoutKid(t, key, claims())))
 		require.Equal(t, errInvalidClaims, err)
 	}
+}
+
+// TestRemoteOidcAuthenticator_TokenWithoutKidConcurrentRefresh sends kid-less tokens from several
+// goroutines while the issuer keeps adding keys and bad tokens keep triggering JWKS refreshes, so
+// that `go test -race` catches any unsynchronized read of the raw JWKS.
+func TestRemoteOidcAuthenticator_TokenWithoutKidConcurrentRefresh(t *testing.T) {
+	withRealFetchJWK(t)
+
+	prevRateLimit := jwkRefreshRateLimit
+	jwkRefreshRateLimit = time.Millisecond
+	t.Cleanup(func() { jwkRefreshRateLimit = prevRateLimit })
+
+	privKey, pubKey := generateJWTSignatureKeys()
+	otherPrivKey, _ := generateJWTSignatureKeys()
+	_, extraPubKeyA := generateJWTSignatureKeys()
+	_, extraPubKeyB := generateJWTSignatureKeys()
+
+	server := newJWKSTestServer(map[string]*rsa.PublicKey{"kid_1": pubKey})
+	defer server.close()
+
+	oidc, err := NewRemoteOidcAuthenticator(server.server.URL, nil, "aud", nil, nil)
+	require.NoError(t, err)
+	defer oidc.Close()
+
+	claims := jwt.MapClaims{
+		"iss": server.server.URL,
+		"aud": "aud",
+		"sub": "some-user",
+		"exp": time.Now().Add(10 * time.Minute).Unix(),
+	}
+	good := generateJWTWithoutKid(t, privKey, claims)
+	bad := generateJWTWithoutKid(t, otherPrivKey, claims)
+
+	// A refresh only replaces the raw JWKS when its content changed, so keep flipping one key.
+	stop := make(chan struct{})
+	rotated := make(chan struct{})
+	go func() {
+		defer close(rotated)
+		for n := 0; ; n++ {
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Millisecond):
+				if n%2 == 0 {
+					server.setKey("extra", extraPubKeyA)
+				} else {
+					server.setKey("extra", extraPubKeyB)
+				}
+			}
+		}
+	}()
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < 100; j++ {
+				if (i+j)%2 == 0 {
+					_, err := oidc.Authenticate(generateContext(good))
+					assert.NoError(t, err)
+				} else {
+					_, err := oidc.Authenticate(generateContext(bad))
+					assert.Error(t, err)
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(stop)
+	<-rotated
+	require.Greater(t, server.hits(), int32(1), "bad kid-less tokens should have refreshed the JWKS")
 }

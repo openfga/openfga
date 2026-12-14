@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/MicahParks/keyfunc/v2"
@@ -33,6 +34,10 @@ type RemoteOidcAuthenticator struct {
 
 	JwksURI string
 	JWKs    *keyfunc.JWKS
+
+	// rawJWKS is our own copy of the last JWKS response. keyfunc writes its copy during a
+	// background refresh without holding its lock, so reading JWKs.RawJWKS() here would race.
+	rawJWKS atomic.Pointer[json.RawMessage]
 
 	httpClient *http.Client
 }
@@ -199,10 +204,14 @@ func (oidc *RemoteOidcAuthenticator) verificationKeys(token *jwt.Token) (any, er
 	}
 
 	alg, _ := token.Header["alg"].(string)
-	kidlessKeys, fromRawJWKS := kidlessVerificationKeys(oidc.JWKs.RawJWKS(), alg)
+	var rawJWKS []byte
+	if raw := oidc.rawJWKS.Load(); raw != nil {
+		rawJWKS = *raw
+	}
+	kidlessKeys, fromRawJWKS := kidlessVerificationKeys(rawJWKS, alg)
 
 	var verificationKeys []jwt.VerificationKey
-	for keyID := range oidc.JWKs.ReadOnlyKeys() {
+	for _, keyID := range oidc.JWKs.KIDs() {
 		if keyID == "" && fromRawJWKS {
 			// Keys without a kid share this one entry and overwrite each other, so they come from the raw JWKS.
 			continue
@@ -303,6 +312,13 @@ func (oidc *RemoteOidcAuthenticator) GetKeys() (*keyfunc.JWKS, error) {
 		RefreshInterval:   jwkRefreshInterval,
 		RefreshUnknownKID: true,
 		RefreshRateLimit:  jwkRefreshRateLimit,
+		ResponseExtractor: func(ctx context.Context, resp *http.Response) (json.RawMessage, error) {
+			raw, err := keyfunc.ResponseExtractorStatusOK(ctx, resp)
+			if err == nil {
+				oidc.rawJWKS.Store(&raw)
+			}
+			return raw, err
+		},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("error fetching keys from %v: %w", oidc.JwksURI, err)
