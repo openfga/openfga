@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/oklog/ulid/v2"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -315,4 +317,43 @@ func TestDeterministicMarshalOpts(t *testing.T) {
 
 	require.Equal(t, b1, b2, "DeterministicMarshalOpts must produce identical bytes across calls")
 	require.True(t, DeterministicMarshalOpts.Deterministic)
+}
+
+func TestNewOrderedULIDs(t *testing.T) {
+	now := time.Now()
+
+	// Other goroutines keep making ULIDs for other milliseconds on the shared entropy, which resets
+	// its monotonic counter, while the IDs for one request are generated.
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			entropy := ulid.DefaultEntropy()
+			for n := 0; ; n++ {
+				select {
+				case <-stop:
+					return
+				default:
+					ulid.MustNew(ulid.Timestamp(now.Add(time.Duration(i*1000+n%1000+1)*time.Millisecond)), entropy)
+				}
+			}
+		}(i)
+	}
+	t.Cleanup(func() {
+		close(stop)
+		wg.Wait()
+	})
+
+	for round := 0; round < 200; round++ {
+		nextID := NewOrderedULIDs(now, 50)
+		prev := nextID()
+		for i := 1; i < 50; i++ {
+			id := nextID()
+			require.Less(t, prev, id, "round %d: IDs must come out in increasing order", round)
+			require.Equal(t, ulid.Timestamp(now), ulid.MustParse(id).Time())
+			prev = id
+		}
+	}
 }

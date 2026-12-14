@@ -11,7 +11,6 @@ import (
 	"time"
 
 	sq "github.com/Masterminds/squirrel"
-	"github.com/oklog/ulid/v2"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"go.opentelemetry.io/otel"
@@ -447,8 +446,9 @@ func (s *Datastore) write(
 
 	changeLogItems := make([][]interface{}, 0, len(deletes)+len(writes))
 
-	// ensures increasingly unique values within a single thread
-	entropy := ulid.DefaultEntropy()
+	// Deletes take their IDs before writes, so a tuple deleted and written again in this request
+	// reads back in that order from ReadChanges.
+	nextID := sqlcommon.NewOrderedULIDs(now, len(deletes)+len(writes))
 
 	deleteConditions := sq.Or{}
 
@@ -484,7 +484,7 @@ func (s *Datastore) write(
 
 		deleted[key] = struct{}{}
 
-		id := ulid.MustNew(ulid.Timestamp(now), entropy).String()
+		id := nextID()
 		objectType, objectID := tupleUtils.SplitObject(tk.GetObject())
 		userObjectType, userObjectID, userRelation := tupleUtils.ToUserParts(tk.GetUser())
 
@@ -555,7 +555,7 @@ func (s *Datastore) write(
 			}
 		}
 
-		id := ulid.MustNew(ulid.Timestamp(now), entropy).String()
+		id := nextID()
 		objectType, objectID := tupleUtils.SplitObject(tk.GetObject())
 		userObjectType, userObjectID, userRelation := tupleUtils.ToUserParts(tk.GetUser())
 

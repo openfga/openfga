@@ -842,6 +842,24 @@ func selectExistingRowsForWrite(ctx context.Context, dbInfo *DBInfo, store strin
 	return nil
 }
 
+// NewOrderedULIDs returns a function that hands out n ULIDs for the given time in increasing order.
+// The IDs are made up front and sorted because ulid.DefaultEntropy() is shared: when another goroutine
+// makes a ULID for a different millisecond in between, its monotonic entropy resets, and a later ID
+// for the same millisecond can sort before an earlier one.
+func NewOrderedULIDs(now time.Time, n int) func() string {
+	entropy := ulid.DefaultEntropy()
+	ids := make([]string, n)
+	for i := range ids {
+		ids[i] = ulid.MustNew(ulid.Timestamp(now), entropy).String()
+	}
+	sort.Strings(ids)
+	return func() string {
+		id := ids[0]
+		ids = ids[1:]
+		return id
+	}
+}
+
 // GetDeleteWriteChangelogItems constructs the delete conditions, write items, and changelog items.
 func GetDeleteWriteChangelogItems(
 	store string,
@@ -849,8 +867,9 @@ func GetDeleteWriteChangelogItems(
 	writeData WriteData) (sq.Or, [][]interface{}, [][]interface{}, error) {
 	changeLogItems := make([][]interface{}, 0, len(writeData.Deletes)+len(writeData.Writes))
 
-	// ensures increasingly unique values within a single thread
-	entropy := ulid.DefaultEntropy()
+	// Deletes take their IDs before writes, so a tuple deleted and written again in this request
+	// reads back in that order from ReadChanges.
+	nextID := NewOrderedULIDs(writeData.Now, len(writeData.Deletes)+len(writeData.Writes))
 
 	deleteConditions := sq.Or{}
 
@@ -886,7 +905,7 @@ func GetDeleteWriteChangelogItems(
 
 		deleted[key] = struct{}{}
 
-		id := ulid.MustNew(ulid.Timestamp(writeData.Now), entropy).String()
+		id := nextID()
 		objectType, objectID := tupleUtils.SplitObject(tk.GetObject())
 
 		deleteConditions = append(deleteConditions, sq.Eq{
@@ -952,7 +971,7 @@ func GetDeleteWriteChangelogItems(
 			}
 		}
 
-		id := ulid.MustNew(ulid.Timestamp(writeData.Now), entropy).String()
+		id := nextID()
 		objectType, objectID := tupleUtils.SplitObject(tk.GetObject())
 
 		conditionName, conditionContext, err := MarshalRelationshipCondition(tk.GetCondition())
