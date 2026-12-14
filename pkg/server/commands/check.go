@@ -254,6 +254,11 @@ func (q *CheckQueryV2) resolve(ctx context.Context, params *CheckCommandParams) 
 		)
 	}
 
+	// Outermost wrapper, so multiple callers sharing a query only run the lower layers once.
+	// New wrapper (and therefore sf group) per request, so only this request's calls are shared,
+	// otherwise one request's concurrency/throttling could affect another request.
+	datastore = storagewrappers.NewSingleflightTupleReader(datastore)
+
 	queryCache := storage.InMemoryCache[any](storage.NewNoopCache())
 	if q.queryCacheEnabled {
 		queryCache = q.cache
