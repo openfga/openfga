@@ -171,8 +171,10 @@ type DatastoreConfig struct {
 	ConnMaxIdleTime time.Duration
 
 	// ConnMaxLifetime is the maximum amount of time a connection to the datastore may be reused.
-	// 0 means no limit for MySQL and the driver default (1h) for PostgreSQL. With PostgreSQL client
-	// certificates, set this below the certificate lifetime so no connection outlives its certificate.
+	// 0 means no limit for MySQL; PostgreSQL then uses the URI's pool_max_conn_lifetime, or 1h.
+	// PostgreSQL adds up to 10% jitter to non-zero values. With PostgreSQL client certificates, a
+	// connection keeps its certificate until it closes, so keep this value plus 10% well under the
+	// time between certificate rotation and expiry.
 	ConnMaxLifetime time.Duration
 
 	// PingTimeout is the maximum amount of time to wait for a successful ping to the datastore.
