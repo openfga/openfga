@@ -235,7 +235,7 @@ func NewRunCommand() *cobra.Command {
 
 	flags.Duration("datastore-conn-max-idle-time", defaultConfig.Datastore.ConnMaxIdleTime, "the maximum amount of time a connection to the datastore may be idle")
 
-	flags.Duration("datastore-conn-max-lifetime", defaultConfig.Datastore.ConnMaxLifetime, "the maximum amount of time a connection to the datastore may be reused. 0 means no limit for MySQL; PostgreSQL then uses the URI's pool_max_conn_lifetime, or 1h. PostgreSQL adds up to 10% jitter to non-zero values. With PostgreSQL client certificates, a connection keeps its certificate until it closes, so keep this value plus 10% well under the time between certificate rotation and expiry")
+	flags.Duration("datastore-conn-max-lifetime", defaultConfig.Datastore.ConnMaxLifetime, "the maximum amount of time a connection to the datastore may be reused. 0 means no limit on MySQL, and the URI's pool_max_conn_lifetime or 1h on PostgreSQL. With PostgreSQL client certificates, keep this plus its 10% jitter under the time between certificate rotation and expiry")
 
 	flags.Bool("datastore-metrics-enabled", defaultConfig.Datastore.Metrics.Enabled, "enable/disable sql metrics")
 
