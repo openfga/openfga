@@ -797,7 +797,7 @@ func TestGetAccessibleStores(t *testing.T) {
 		)
 		t.Cleanup(openfga.Close)
 
-		_, err := openfga.getAccessibleStores(context.Background())
+		_, _, err := openfga.getAccessibleStores(context.Background())
 		require.NoError(t, err)
 	})
 
@@ -819,19 +819,20 @@ func TestGetAccessibleStores(t *testing.T) {
 		t.Run("with_SkipAuthzCheckFromContext_set", func(t *testing.T) {
 			ctx := authclaims.ContextWithSkipAuthzCheck(context.Background(), true)
 
-			_, err := openfga.getAccessibleStores(ctx)
+			_, restricted, err := openfga.getAccessibleStores(ctx)
 			require.NoError(t, err)
+			require.False(t, restricted)
 		})
 
 		t.Run("error_with_no_client_id_found", func(t *testing.T) {
-			_, err := openfga.getAccessibleStores(context.Background())
+			_, _, err := openfga.getAccessibleStores(context.Background())
 
 			require.ErrorIs(t, err, authz.ErrUnauthorizedResponse)
 		})
 
 		t.Run("error_with_empty_client_id", func(t *testing.T) {
 			ctx := authclaims.ContextWithAuthClaims(context.Background(), &authclaims.AuthClaims{ClientID: ""})
-			_, err := openfga.getAccessibleStores(ctx)
+			_, _, err := openfga.getAccessibleStores(ctx)
 
 			require.ErrorIs(t, err, authz.ErrUnauthorizedResponse)
 		})
@@ -841,7 +842,7 @@ func TestGetAccessibleStores(t *testing.T) {
 			errorMessage := fmt.Errorf("error")
 			mockServer.EXPECT().Check(gomock.Any(), gomock.Any()).Return(&openfgav1.CheckResponse{Allowed: false}, errorMessage)
 
-			_, err := openfga.getAccessibleStores(ctx)
+			_, _, err := openfga.getAccessibleStores(ctx)
 
 			require.ErrorIs(t, err, authz.ErrUnauthorizedResponse)
 		})
@@ -852,7 +853,7 @@ func TestGetAccessibleStores(t *testing.T) {
 			errorMessage := fmt.Errorf("error")
 			mockServer.EXPECT().ListObjects(gomock.Any(), gomock.Any()).Return(nil, errorMessage)
 
-			_, err := openfga.getAccessibleStores(ctx)
+			_, _, err := openfga.getAccessibleStores(ctx)
 			require.ErrorIs(t, err, authz.ErrUnauthorizedResponse)
 		})
 
@@ -871,8 +872,9 @@ func TestGetAccessibleStores(t *testing.T) {
 			})
 			require.NoError(t, err)
 
-			_, err = openfga.getAccessibleStores(ctx)
+			_, restricted, err := openfga.getAccessibleStores(ctx)
 			require.NoError(t, err)
+			require.True(t, restricted)
 		})
 	})
 }
@@ -1809,6 +1811,67 @@ func TestListStores(t *testing.T) {
 			})
 			require.NoError(t, err)
 		})
+	})
+
+	t.Run("listStores_with_authz_and_no_accessible_store", func(t *testing.T) {
+		isolatedDS := memory.New()
+		t.Cleanup(isolatedDS.Close)
+
+		openfga := MustNewServerWithOpts(
+			WithDatastore(isolatedDS),
+		)
+		t.Cleanup(openfga.Close)
+
+		clientID := "validclientid"
+
+		rootStore, err := openfga.CreateStore(context.Background(), &openfgav1.CreateStoreRequest{Name: "root-store"})
+		require.NoError(t, err)
+
+		writeAuthzModelResp, err := openfga.WriteAuthorizationModel(context.Background(), &openfgav1.WriteAuthorizationModelRequest{
+			StoreId:         rootStore.GetId(),
+			TypeDefinitions: parser.MustTransformDSLToProto(rootStoreModel).GetTypeDefinitions(),
+			SchemaVersion:   typesystem.SchemaVersion1_1,
+		})
+		require.NoError(t, err)
+
+		rootStoreModelID := writeAuthzModelResp.GetAuthorizationModelId()
+
+		_, err = openfga.CreateStore(context.Background(), &openfgav1.CreateStoreRequest{Name: "other-store"})
+		require.NoError(t, err)
+
+		// can_call_list_stores on the system object is the only grant: no store-level relation,
+		// so can_call_get_store holds on no store and the authorized list comes back empty.
+		_, err = openfga.Write(context.Background(), &openfgav1.WriteRequest{
+			StoreId:              rootStore.GetId(),
+			AuthorizationModelId: rootStoreModelID,
+			Writes: &openfgav1.WriteRequestWrites{
+				TupleKeys: []*openfgav1.TupleKey{
+					tuple.NewTupleKey(authz.SystemObjectID, authz.CanCallListStores, fmt.Sprintf("application:%s", clientID)),
+				},
+			},
+		})
+		require.NoError(t, err)
+
+		openfga.authorizer = authz.NewAuthorizer(&authz.Config{StoreID: rootStore.GetId(), ModelID: rootStoreModelID}, openfga, openfga.logger)
+
+		ctx := authclaims.ContextWithAuthClaims(context.Background(), &authclaims.AuthClaims{ClientID: clientID})
+
+		res, err := openfga.ListStores(ctx, &openfgav1.ListStoresRequest{
+			PageSize:          wrapperspb.Int32(10),
+			ContinuationToken: "",
+		})
+		require.NoError(t, err)
+		require.Empty(t, res.GetStores())
+		require.Empty(t, res.GetContinuationToken())
+
+		// both stores are listed once access control no longer filters, so the assertion above
+		// is not vacuous.
+		unfiltered, err := openfga.ListStores(authclaims.ContextWithSkipAuthzCheck(ctx, true), &openfgav1.ListStoresRequest{
+			PageSize:          wrapperspb.Int32(10),
+			ContinuationToken: "",
+		})
+		require.NoError(t, err)
+		require.Len(t, unfiltered.GetStores(), 2)
 	})
 }
 
