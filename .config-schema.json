@@ -57,8 +57,8 @@
             "x-env-variable": "OPENFGA_MAX_CONDITION_EVALUATION_COST"
         },
         "changelogHorizonOffset": {
-            "description": "The offset (in minutes) from the current time. Changes that occur after this offset will not be included in the response of ReadChanges.",
-            "type": "integer",
+            "description": "The offset from the current time, as an integer number of minutes or a duration such as 30s. Changes that occur after this offset will not be included in the response of ReadChanges.",
+            "type": ["integer", "string"],
             "default": 0,
             "x-env-variable": "OPENFGA_CHANGELOG_HORIZON_OFFSET"
         },

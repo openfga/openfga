@@ -11,6 +11,10 @@ Try to keep listed changes to a concise bulleted list of simple explanations of 
 - Added an opt-in cache for each store's latest authorization model (`--datastore-latest-authorization-model-cache-ttl`, default `0s` = disabled) to skip a datastore lookup on requests without an `authorization_model_id`. Other nodes may serve the previous latest model for up to the TTL after a model write. See [docs/caching.md](docs/caching.md). [#3483](https://github.com/openfga/openfga/pull/3483)
 - Added additional coverage to the check matrix tests, specifically `and` relations combined with `but not` where the leaf is a TTU, userset, or wildcard. [#3446](https://github.com/openfga/openfga/pull/3446)
 
+### Changed
+- `changelogHorizonOffset` (`--changelog-horizon-offset`, `OPENFGA_CHANGELOG_HORIZON_OFFSET`) now also accepts a duration such as `30s`, allowing sub-minute offsets. A bare integer still means minutes, so existing configurations are unchanged. Integers from flags, environment variables and quoted YAML strings are parsed as decimal, so `0x10` is no longer accepted and `010` now means 10, not 8. Unquoted YAML numbers keep the YAML decoder's interpretation (`010` is still 8). Negative values and durations that are not a whole number of milliseconds are now rejected. [#3474](https://github.com/openfga/openfga/pull/3474)
+  - **Breaking change:** This only applies if you use openfga as a library. `server.WithChangelogHorizonOffset(int)` is now `server.WithChangelogHorizonOffsetDuration(time.Duration)`, `commands.WithReadChangeQueryHorizonOffset(int)` is now `commands.WithReadChangeQueryHorizonOffsetDuration(time.Duration)`, and `Config.ChangelogHorizonOffset` (`int`) is now `Config.ChangelogHorizonOffsetDuration` (`time.Duration`).
+
 ### Security
 - Addressed [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051) by updating `golang.org/x/net` to v0.64.0 and `golang.org/x/term` to v0.48.0, and moved the build toolchain and Docker builder image to Go 1.27.5.
 
