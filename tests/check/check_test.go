@@ -63,6 +63,10 @@ func TestMatrixMysql(t *testing.T) {
 //	runMatrixWithEngine(t, "sqlite")
 //}
 
+func TestMatrixSqliteMemory(t *testing.T) {
+	runMatrixWithEngine(t, "sqlite:memory")
+}
+
 func runMatrixWithEngine(t *testing.T, engine string) {
 	t.Cleanup(func() {
 		goleak.VerifyNone(t)
@@ -76,6 +80,14 @@ func runMatrixWithEngine(t *testing.T, engine string) {
 		config.ExperimentalWeightedGraphCheck,
 		config.ExperimentalInlineExpressions,
 	}
+	// weightedGraphSQL additionally enables ExperimentalCheckSQLOptimizations, which is what gates
+	// the weighted group strategy (weightedOptimizationsEnabled in internal/check). Without it the
+	// resolver always falls back to the default strategy for grouped weight-1 edges.
+	weightedGraphSQL := []string{
+		config.ExperimentalWeightedGraphCheck,
+		config.ExperimentalCheckSQLOptimizations,
+		config.ExperimentalInlineExpressions,
+	}
 	// Force the check planner to choose strategies, rather than rely on sampling, and
 	// record what they selected so we can verify the forced strategies actually ran.
 	// The strategy names come from internal/check; internal/graph uses identical unexported names.
@@ -85,13 +97,26 @@ func runMatrixWithEngine(t *testing.T, engine string) {
 	forceSpecialized := func() *planner.HardcodedPlanner {
 		return planner.NewHardcodedPlanner(internalcheck.WeightTwoStrategyName, internalcheck.RecursiveStrategyName, internalcheck.DefaultStrategyName)
 	}
+	// forceWeighted prefers the weighted group strategy, then falls back through the specialized
+	// edge strategies to default. The fallbacks are required: the planner is also consulted for
+	// edge-level candidate sets that never include "weighted" (default always appears, so Select
+	// cannot panic).
+	forceWeighted := func() *planner.HardcodedPlanner {
+		return planner.NewHardcodedPlanner(internalcheck.WeightedStrategyName, internalcheck.WeightTwoStrategyName, internalcheck.RecursiveStrategyName, internalcheck.DefaultStrategyName)
+	}
 
 	cases := []struct {
 		name          string
 		experimentals []string
 		planner       *planner.HardcodedPlanner
-		// wantSelected is the exact set of strategies the planner must select at least once.
+		// wantSelected lists strategies the planner must select at least once.
 		wantSelected []string
+		// exclusive asserts the planner selected nothing outside wantSelected.
+		exclusive bool
+		// weightedDatastore marks assertions that only hold when the datastore exposes a
+		// Resolver (postgres, sqlite). On memory/mysql the weighted group strategy is
+		// unreachable and the resolver falls back to default, so the assertions are skipped.
+		weightedDatastore bool
 	}{
 		{name: "with optimizations", experimentals: optimizations},
 		{
@@ -101,10 +126,11 @@ func runMatrixWithEngine(t *testing.T, engine string) {
 			},
 		},
 		{name: "with weighted graph", experimentals: weightedGraph},
-		{name: "with optimizations forced default", experimentals: optimizations, planner: forceDefault(), wantSelected: []string{internalcheck.DefaultStrategyName}},
+		{name: "with optimizations forced default", experimentals: optimizations, planner: forceDefault(), wantSelected: []string{internalcheck.DefaultStrategyName}, exclusive: true},
 		{name: "with optimizations forced specialized", experimentals: optimizations, planner: forceSpecialized(), wantSelected: []string{internalcheck.WeightTwoStrategyName, internalcheck.RecursiveStrategyName}},
-		{name: "with weighted graph forced default", experimentals: weightedGraph, planner: forceDefault(), wantSelected: []string{internalcheck.DefaultStrategyName}},
+		{name: "with weighted graph forced default", experimentals: weightedGraph, planner: forceDefault(), wantSelected: []string{internalcheck.DefaultStrategyName}, exclusive: true},
 		{name: "with weighted graph forced specialized", experimentals: weightedGraph, planner: forceSpecialized(), wantSelected: []string{internalcheck.WeightTwoStrategyName, internalcheck.RecursiveStrategyName}},
+		{name: "with weighted graph forced weighted", experimentals: weightedGraphSQL, planner: forceWeighted(), wantSelected: []string{internalcheck.WeightedStrategyName}, weightedDatastore: true},
 	}
 
 	for _, tc := range cases {
@@ -117,17 +143,32 @@ func runMatrixWithEngine(t *testing.T, engine string) {
 				if subtestsFiltered() {
 					return
 				}
+				if tc.weightedDatastore && !datastoreSupportsWeightedStrategy(engine) {
+					return
+				}
 				selected := tc.planner.Selected()
 				for _, name := range tc.wantSelected {
 					assert.Positive(t, selected[name], "%s: strategy %q was never selected; selections: %v", tc.name, name, selected)
 				}
-				if len(tc.wantSelected) == 1 {
-					assert.Len(t, selected, 1, "%s: expected only %q to be selected; selections: %v", tc.name, tc.wantSelected[0], selected)
+				if tc.exclusive {
+					assert.Len(t, selected, len(tc.wantSelected), "%s: expected only %v to be selected; selections: %v", tc.name, tc.wantSelected, selected)
 				}
 			})
 		}
 		client := tests.BuildClientInterfaceWithPlanner(t, engine, tc.experimentals, p)
 		RunMatrixTests(t, engine, tc.name, client)
+	}
+}
+
+// datastoreSupportsWeightedStrategy reports whether the engine's datastore exposes a non-nil
+// Resolver, which is a precondition for the weighted group strategy (see internal/check:
+// ResolveLogicalEdge). The memory and mysql datastores return a nil Resolver.
+func datastoreSupportsWeightedStrategy(engine string) bool {
+	switch engine {
+	case "postgres", "sqlite", "sqlite:memory":
+		return true
+	default:
+		return false
 	}
 }
 

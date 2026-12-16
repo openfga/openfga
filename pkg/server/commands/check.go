@@ -47,17 +47,18 @@ type Checker interface {
 }
 
 type CheckQueryV2 struct {
-	logger                    logger.Logger
-	model                     *modelgraph.AuthorizationModelGraph
-	datastore                 storage.RelationshipTupleReader
-	datastoreOp               storagewrappers.Operation
-	cache                     storage.InMemoryCache[any]
-	queryCacheEnabled         bool
-	queryCacheTTL             time.Duration
-	lastCacheInvalidationTime time.Time
-	planner                   planner.Manager
-	concurrencyLimit          int
-	upstreamTimeout           time.Duration
+	logger                       logger.Logger
+	model                        *modelgraph.AuthorizationModelGraph
+	datastore                    storage.RelationshipTupleReader
+	datastoreOp                  storagewrappers.Operation
+	cache                        storage.InMemoryCache[any]
+	queryCacheEnabled            bool
+	queryCacheTTL                time.Duration
+	lastCacheInvalidationTime    time.Time
+	planner                      planner.Manager
+	concurrencyLimit             int
+	upstreamTimeout              time.Duration
+	weightedOptimizationsEnabled bool
 
 	// Shared resources for iterator cache (singleflight, waitgroup)
 	sharedResources *shared.SharedDatastoreResources
@@ -141,6 +142,13 @@ func WithCheckQueryV2DatastoreThrottling(enabled bool, threshold int, duration t
 func WithCheckQueryV2UpstreamTimeout(timeout time.Duration) CheckQueryV2Option {
 	return func(cmd *CheckQueryV2) {
 		cmd.upstreamTimeout = timeout
+	}
+}
+
+// WithCheckQueryV2WeightedOptimizations enables the weighted strategy for this query.
+func WithCheckQueryV2WeightedOptimizations(enabled bool) CheckQueryV2Option {
+	return func(cmd *CheckQueryV2) {
+		cmd.weightedOptimizationsEnabled = enabled
 	}
 }
 
@@ -246,21 +254,27 @@ func (q *CheckQueryV2) resolve(ctx context.Context, params *CheckCommandParams) 
 		)
 	}
 
+	// Outermost wrapper, so multiple callers sharing a query only run the lower layers once.
+	// New wrapper (and therefore sf group) per request, so only this request's calls are shared,
+	// otherwise one request's concurrency/throttling could affect another request.
+	datastore = storagewrappers.NewSingleflightTupleReader(datastore)
+
 	queryCache := storage.InMemoryCache[any](storage.NewNoopCache())
 	if q.queryCacheEnabled {
 		queryCache = q.cache
 	}
 
 	resolver := check.New(check.Config{
-		Model:                     q.model,
-		Datastore:                 datastore,
-		Cache:                     queryCache,
-		CacheTTL:                  q.queryCacheTTL,
-		LastCacheInvalidationTime: q.lastCacheInvalidationTime,
-		Planner:                   q.planner,
-		ConcurrencyLimit:          q.concurrencyLimit,
-		UpstreamTimeout:           q.upstreamTimeout,
-		Logger:                    q.logger,
+		Model:                        q.model,
+		Datastore:                    datastore,
+		Cache:                        queryCache,
+		CacheTTL:                     q.queryCacheTTL,
+		LastCacheInvalidationTime:    q.lastCacheInvalidationTime,
+		Planner:                      q.planner,
+		ConcurrencyLimit:             q.concurrencyLimit,
+		UpstreamTimeout:              q.upstreamTimeout,
+		Logger:                       q.logger,
+		WeightedOptimizationsEnabled: q.weightedOptimizationsEnabled,
 	})
 
 	res, err := resolver.ResolveCheck(ctx, r)
