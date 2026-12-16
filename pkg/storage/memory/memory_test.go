@@ -359,3 +359,33 @@ func TestFindTupleKey(t *testing.T) {
 		})
 	}
 }
+
+func TestReadPageInvalidAndOutOfBoundsContinuationToken(t *testing.T) {
+	ctx := context.Background()
+	ds := New()
+	t.Cleanup(ds.Close)
+
+	err := ds.Write(ctx, "store1", nil, storage.Writes{
+		tuple.NewTupleKey("document:1", "viewer", "user:anne"),
+		tuple.NewTupleKey("document:2", "viewer", "user:bob"),
+	})
+	require.NoError(t, err)
+
+	t.Run("negative_continuation_token_returns_error", func(t *testing.T) {
+		tuples, token, err := ds.ReadPage(ctx, "store1", storage.ReadFilter{}, storage.ReadPageOptions{
+			Pagination: storage.NewPaginationOptions(10, "-1"),
+		})
+		require.ErrorIs(t, err, storage.ErrInvalidContinuationToken)
+		require.Nil(t, tuples)
+		require.Empty(t, token)
+	})
+
+	t.Run("out_of_bounds_continuation_token_returns_empty", func(t *testing.T) {
+		tuples, token, err := ds.ReadPage(ctx, "store1", storage.ReadFilter{}, storage.ReadPageOptions{
+			Pagination: storage.NewPaginationOptions(10, "99"),
+		})
+		require.NoError(t, err)
+		require.Empty(t, tuples)
+		require.Empty(t, token)
+	})
+}
