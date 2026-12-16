@@ -162,6 +162,12 @@ func (c *CachedTupleReader) Read(
 	)
 	defer span.End()
 
+	// Cache invalidation keys are scoped to object#relation, so bypass the cache
+	// when relation is empty or object is not a full object (matching V1 CachedDatastore.Read).
+	if filter.Relation == "" || !tuple.IsValidObject(filter.Object) {
+		return c.delegate.Read(ctx, storeID, filter, opts)
+	}
+
 	if opts.Consistency.Preference == openfgav1.ConsistencyPreference_HIGHER_CONSISTENCY {
 		return c.delegate.Read(ctx, storeID, filter, opts)
 	}
