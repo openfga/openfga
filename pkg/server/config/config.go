@@ -21,6 +21,9 @@ const (
 	DefaultMaxAuthorizationModelSizeInBytes = 256 * 1_024
 	DefaultMaxAuthorizationModelCacheSize   = 100000
 	DefaultMaxTypesystemCacheSize           = 100000
+
+	DefaultLatestAuthorizationModelCacheTTL = 0
+
 	DefaultChangelogHorizonOffset           = 0
 	DefaultResolveNodeLimit                 = 25
 	DefaultResolveNodeBreadthLimit          = 10
@@ -146,6 +149,9 @@ type DatastoreConfig struct {
 	// MaxTypesystemCacheSize is the maximum number of type system models that will be cached in memory
 	MaxTypesystemCacheSize int
 
+	// LatestAuthorizationModelCacheTTL is how long a store's latest authorization model is cached; 0 disables it.
+	LatestAuthorizationModelCacheTTL time.Duration
+
 	// MaxOpenConns is the maximum number of open connections to the database.
 	MaxOpenConns int
 
@@ -165,6 +171,10 @@ type DatastoreConfig struct {
 	ConnMaxIdleTime time.Duration
 
 	// ConnMaxLifetime is the maximum amount of time a connection to the datastore may be reused.
+	// 0 means no limit for MySQL; PostgreSQL then uses the URI's pool_max_conn_lifetime, or 1h.
+	// PostgreSQL adds up to 10% jitter to non-zero values. With PostgreSQL client certificates, a
+	// connection keeps its certificate until it closes, so keep this value plus 10% well under the
+	// time between certificate rotation and expiry.
 	ConnMaxLifetime time.Duration
 
 	// PingTimeout is the maximum amount of time to wait for a successful ping to the datastore.
@@ -430,9 +440,10 @@ type Config struct {
 	// MaxConditionEvaluationCost defines the maximum cost for CEL condition evaluation before a request returns an error
 	MaxConditionEvaluationCost uint64
 
-	// ChangelogHorizonOffset is an offset in minutes from the current time. Changes that occur
+	// ChangelogHorizonOffsetDuration is an offset from the current time. Changes that occur
 	// after this offset will not be included in the response of ReadChanges.
-	ChangelogHorizonOffset int
+	// It is parsed in cmd/run.ReadConfig because a bare integer means minutes.
+	ChangelogHorizonOffsetDuration time.Duration `mapstructure:"-"`
 
 	// Experimentals is a list of the experimental features to enable in the OpenFGA server.
 	Experimentals []string
@@ -556,6 +567,10 @@ func (cfg *Config) VerifyServerSettings() error {
 
 	if cfg.Datastore.MinOpenConns < cfg.Datastore.MinIdleConns {
 		return errors.New("datastore MinOpenConns must not be less than datastore MinIdleConns")
+	}
+
+	if cfg.Datastore.LatestAuthorizationModelCacheTTL < 0 {
+		return errors.New("datastore latestAuthorizationModelCacheTTL must be a non-negative time duration")
 	}
 
 	if cfg.Datastore.PingTimeout <= 0 {
@@ -848,6 +863,37 @@ func verifyAuthzenBaseURL(rawURL string) error {
 	return nil
 }
 
+// ParseChangelogHorizonOffset parses an integer number of minutes or a duration such as "30s".
+// A bare integer means minutes so that existing configurations keep their meaning.
+func ParseChangelogHorizonOffset(s string) (time.Duration, error) {
+	if minutes, err := strconv.ParseInt(s, 10, 64); err == nil {
+		if minutes > math.MaxInt64/int64(time.Minute) {
+			return 0, fmt.Errorf("changelog horizon offset %q exceeds the maximum representable duration", s)
+		}
+		return validateHorizonOffset(s, time.Duration(minutes)*time.Minute, minutes < 0)
+	}
+
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, fmt.Errorf("invalid changelog horizon offset %q: use an integer (minutes) or a duration such as 30s", s)
+	}
+	return validateHorizonOffset(s, d, d < 0)
+}
+
+// validateHorizonOffset rejects negatives, which move the horizon into the future, and values the
+// storage backends cannot honor: ChangelogBackend takes millisecond granularity and Postgres
+// truncates anything finer, turning a positive offset into zero.
+// The sign is passed separately since a huge negative integer overflows the multiplication.
+func validateHorizonOffset(s string, d time.Duration, negative bool) (time.Duration, error) {
+	if negative {
+		return 0, fmt.Errorf("changelog horizon offset %q must not be negative", s)
+	}
+	if d%time.Millisecond != 0 {
+		return 0, fmt.Errorf("changelog horizon offset %q must be a whole number of milliseconds", s)
+	}
+	return d, nil
+}
+
 // MaxConditionEvaluationCost ensures a safe value for CEL evaluation cost.
 func MaxConditionEvaluationCost() uint64 {
 	return max(DefaultMaxConditionEvaluationCost, viper.GetUint64("maxConditionEvaluationCost"))
@@ -865,7 +911,7 @@ func DefaultConfig() *Config {
 		MaxConcurrentReadsForListObjects:          DefaultMaxConcurrentReadsForListObjects,
 		MaxConcurrentReadsForListUsers:            DefaultMaxConcurrentReadsForListUsers,
 		MaxConditionEvaluationCost:                DefaultMaxConditionEvaluationCost,
-		ChangelogHorizonOffset:                    DefaultChangelogHorizonOffset,
+		ChangelogHorizonOffsetDuration:            DefaultChangelogHorizonOffset * time.Minute,
 		ResolveNodeLimit:                          DefaultResolveNodeLimit,
 		ResolveNodeBreadthLimit:                   DefaultResolveNodeBreadthLimit,
 		Experimentals:                             []string{ExperimentalPipelineListObjects},
@@ -879,9 +925,12 @@ func DefaultConfig() *Config {
 		RequestDurationDatastoreQueryCountBuckets: []string{"50", "200"},
 		RequestDurationDispatchCountBuckets:       []string{"50", "200"},
 		Datastore: DatastoreConfig{
-			Engine:                  "memory",
-			MaxCacheSize:            DefaultMaxAuthorizationModelCacheSize,
-			MaxTypesystemCacheSize:  DefaultMaxTypesystemCacheSize,
+			Engine:                 "memory",
+			MaxCacheSize:           DefaultMaxAuthorizationModelCacheSize,
+			MaxTypesystemCacheSize: DefaultMaxTypesystemCacheSize,
+
+			LatestAuthorizationModelCacheTTL: DefaultLatestAuthorizationModelCacheTTL,
+
 			MinIdleConns:            0,
 			MaxIdleConns:            10,
 			MinOpenConns:            0,

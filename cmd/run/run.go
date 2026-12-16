@@ -34,6 +34,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/rs/cors"
+	"github.com/spf13/cast"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
@@ -221,6 +222,8 @@ func NewRunCommand() *cobra.Command {
 
 	flags.Int("datastore-max-cache-size", defaultConfig.Datastore.MaxCacheSize, "the maximum number of authorization models that will be cached in memory")
 
+	flags.Duration("datastore-latest-authorization-model-cache-ttl", defaultConfig.Datastore.LatestAuthorizationModelCacheTTL, "how long a store's latest authorization model is cached in memory to skip a datastore lookup on requests without an authorization model ID (0 disables it). After a model write only the writing node invalidates immediately; other nodes may serve the previous latest model for up to this duration (see docs/caching.md)")
+
 	flags.Int("datastore-max-typesystem-cache-size", defaultConfig.Datastore.MaxTypesystemCacheSize, "the maximum number of type system models that will be cached in memory")
 
 	flags.Int("datastore-min-open-conns", defaultConfig.Datastore.MinOpenConns, "the minimum number of open connections to the datastore")
@@ -233,7 +236,7 @@ func NewRunCommand() *cobra.Command {
 
 	flags.Duration("datastore-conn-max-idle-time", defaultConfig.Datastore.ConnMaxIdleTime, "the maximum amount of time a connection to the datastore may be idle")
 
-	flags.Duration("datastore-conn-max-lifetime", defaultConfig.Datastore.ConnMaxLifetime, "the maximum amount of time a connection to the datastore may be reused")
+	flags.Duration("datastore-conn-max-lifetime", defaultConfig.Datastore.ConnMaxLifetime, "the maximum amount of time a connection to the datastore may be reused. 0 means no limit on MySQL, and the URI's pool_max_conn_lifetime or 1h on PostgreSQL. With PostgreSQL client certificates, keep this plus its 10% jitter under the time between certificate rotation and expiry")
 
 	flags.Bool("datastore-metrics-enabled", defaultConfig.Datastore.Metrics.Enabled, "enable/disable sql metrics")
 
@@ -291,7 +294,7 @@ func NewRunCommand() *cobra.Command {
 
 	flags.Uint64("max-condition-evaluation-cost", defaultConfig.MaxConditionEvaluationCost, "the maximum cost for CEL condition evaluation before a request returns an error")
 
-	flags.Int("changelog-horizon-offset", defaultConfig.ChangelogHorizonOffset, "the offset (in minutes) from the current time. Changes that occur after this offset will not be included in the response of ReadChanges")
+	flags.Var(&horizonOffsetFlag{value: defaultConfig.ChangelogHorizonOffsetDuration}, "changelog-horizon-offset", "the offset from the current time, as an integer number of minutes or a duration such as 30s. Changes that occur after this offset will not be included in the response of ReadChanges")
 
 	flags.Uint32("resolve-node-limit", defaultConfig.ResolveNodeLimit, "maximum resolution depth to attempt before throwing an error (defines how deeply nested an authorization model can be before a query errors out).")
 
@@ -412,6 +415,22 @@ func ReadConfig() (*serverconfig.Config, error) {
 
 	if err := viper.Unmarshal(config); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal server config: %w", err)
+	}
+
+	// IsSet plus ToStringE, not GetString: GetString turns a non-scalar such as a list into "",
+	// which would silently keep the default instead of failing startup.
+	if viper.IsSet("changelogHorizonOffset") {
+		offset, err := cast.ToStringE(viper.Get("changelogHorizonOffset"))
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse server config: changelogHorizonOffset: %w", err)
+		}
+		if offset != "" {
+			d, err := serverconfig.ParseChangelogHorizonOffset(offset)
+			if err != nil {
+				return nil, fmt.Errorf("failed to parse server config: %w", err)
+			}
+			config.ChangelogHorizonOffsetDuration = d
+		}
 	}
 
 	return config, nil
@@ -1074,12 +1093,13 @@ func (s *ServerContext) Run(ctx context.Context, config *serverconfig.Config) er
 		server.WithAuthzenBaseURL(config.Authzen.BaseURL),
 		server.WithContinuationTokenSerializer(continuationTokenSerializer),
 		server.WithAuthorizationModelCacheSize(config.Datastore.MaxCacheSize),
+		server.WithLatestAuthorizationModelCacheTTL(config.Datastore.LatestAuthorizationModelCacheTTL),
 		server.WithTypesystemCacheSize(config.Datastore.MaxTypesystemCacheSize),
 		server.WithLogger(s.Logger),
 		server.WithTransport(gateway.NewRPCTransport(s.Logger)),
 		server.WithResolveNodeLimit(config.ResolveNodeLimit),
 		server.WithResolveNodeBreadthLimit(config.ResolveNodeBreadthLimit),
-		server.WithChangelogHorizonOffset(config.ChangelogHorizonOffset),
+		server.WithChangelogHorizonOffsetDuration(config.ChangelogHorizonOffsetDuration),
 		server.WithReadChangesMaxPageSize(config.ReadChangesMaxPageSize),
 		server.WithListObjectsDeadline(config.ListObjectsDeadline),
 		server.WithListObjectsMaxResults(config.ListObjectsMaxResults),

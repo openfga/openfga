@@ -175,7 +175,7 @@ type Server struct {
 	transport                        gateway.Transport
 	resolveNodeLimit                 uint32
 	resolveNodeBreadthLimit          uint32
-	changelogHorizonOffset           int
+	changelogHorizonOffset           time.Duration
 	readChangesMaxPageSize           int32
 	listObjectsDeadline              time.Duration
 	listObjectsMaxResults            uint32
@@ -190,6 +190,9 @@ type Server struct {
 	maxConcurrentReadsForListUsers   uint32
 	maxAuthorizationModelCacheSize   int
 	maxTypesystemCacheSize           int
+
+	latestAuthorizationModelCacheTTL time.Duration
+
 	maxAuthorizationModelSizeInBytes int
 	authzenBaseURL                   string
 	experimentals                    []string
@@ -288,6 +291,16 @@ func WithAuthorizationModelCacheSize(maxAuthorizationModelCacheSize int) OpenFGA
 	}
 }
 
+// WithLatestAuthorizationModelCacheTTL remembers each store's latest authorization model for ttl so requests
+// without an authorization model ID skip a datastore round trip. 0 (the default) disables it.
+// After a model write, the writing node invalidates its entry; other nodes may keep serving the previous
+// latest model for up to ttl. See the Latest Authorization Model Cache section of docs/caching.md.
+func WithLatestAuthorizationModelCacheTTL(ttl time.Duration) OpenFGAServiceV1Option {
+	return func(s *Server) {
+		s.latestAuthorizationModelCacheTTL = ttl
+	}
+}
+
 // WithTypesystemCacheSize sets the maximum number of type system models that will be cached in memory.
 func WithTypesystemCacheSize(maxTypesystemCacheSize int) OpenFGAServiceV1Option {
 	return func(s *Server) {
@@ -336,10 +349,10 @@ func WithResolveNodeBreadthLimit(limit uint32) OpenFGAServiceV1Option {
 	}
 }
 
-// WithChangelogHorizonOffset sets an offset (in minutes) from the current time.
+// WithChangelogHorizonOffsetDuration sets an offset from the current time.
 // Changes that occur after this offset will not be included in the response of ReadChanges API.
 // If your datastore is eventually consistent or if you have a database with replication delay, we recommend setting this (e.g. 1 minute).
-func WithChangelogHorizonOffset(offset int) OpenFGAServiceV1Option {
+func WithChangelogHorizonOffsetDuration(offset time.Duration) OpenFGAServiceV1Option {
 	return func(s *Server) {
 		s.changelogHorizonOffset = offset
 	}
@@ -891,7 +904,7 @@ func NewServerWithOpts(opts ...OpenFGAServiceV1Option) (*Server, error) {
 		logger:                           logger.NewNoopLogger(),
 		encoder:                          encoder.NewBase64Encoder(),
 		transport:                        gateway.NewNoopTransport(),
-		changelogHorizonOffset:           serverconfig.DefaultChangelogHorizonOffset,
+		changelogHorizonOffset:           serverconfig.DefaultChangelogHorizonOffset * time.Minute,
 		readChangesMaxPageSize:           serverconfig.DefaultReadChangesMaxPageSize,
 		resolveNodeLimit:                 serverconfig.DefaultResolveNodeLimit,
 		resolveNodeBreadthLimit:          serverconfig.DefaultResolveNodeBreadthLimit,
@@ -998,6 +1011,10 @@ func NewServerWithOpts(opts ...OpenFGAServiceV1Option) (*Server, error) {
 		return nil, err
 	}
 
+	if s.latestAuthorizationModelCacheTTL < 0 {
+		return nil, errors.New("latest authorization model cache TTL must not be negative")
+	}
+
 	// below this point, don't throw errors or we may leak resources in tests
 
 	if !s.contextPropagationToDatastore {
@@ -1006,7 +1023,7 @@ func NewServerWithOpts(opts ...OpenFGAServiceV1Option) (*Server, error) {
 		s.datastore = storagewrappers.NewContextWrapper(s.datastore)
 	}
 
-	s.datastore, err = storagewrappers.NewCachedOpenFGADatastore(s.datastore, s.maxAuthorizationModelCacheSize)
+	s.datastore, err = storagewrappers.NewCachedOpenFGADatastore(s.datastore, s.maxAuthorizationModelCacheSize, storagewrappers.WithLatestModelTTL(s.latestAuthorizationModelCacheTTL))
 	if err != nil {
 		return nil, err
 	}
