@@ -144,6 +144,12 @@ func (s *storageItem) unwrap() (*sharedIterator, bool, error) {
 		return nil, false, s.err
 	}
 	clone := s.iter.clone()
+	if clone == nil {
+		// The shared read was stopped or failed; remove it so later requests start a fresh read.
+		s.iter.Stop()
+		s.cleanup()
+		return nil, false, nil
+	}
 	s.idleTimer.Reset(s.idleDuration)
 
 	return clone, created, s.err
@@ -655,6 +661,10 @@ func newSharedIterator(it storage.TupleIterator) *sharedIterator {
 func (s *sharedIterator) clone() *sharedIterator {
 	s.mu.RLock()
 	if s.stopped {
+		s.mu.RUnlock()
+		return nil
+	}
+	if err := s.state.Load().err; err != nil && !errors.Is(err, storage.ErrIteratorDone) {
 		s.mu.RUnlock()
 		return nil
 	}

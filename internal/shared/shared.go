@@ -2,6 +2,7 @@ package shared
 
 import (
 	"context"
+	"math"
 	"sync"
 	"time"
 
@@ -107,7 +108,7 @@ func NewSharedDatastoreResources(
 
 	// Only create a cache controller if it wasn't already set via opts.
 	if settings.ShouldCreateCacheController() && s.CacheController == defaultCacheController {
-		s.CacheController = cachecontroller.NewCacheController(ds, s.CheckCache, settings.CacheControllerTTL, settings.CheckQueryCacheTTL, settings.CheckIteratorCacheTTL, cachecontroller.WithLogger(s.Logger))
+		s.CacheController = cachecontroller.NewCacheController(ds, s.CheckCache, settings.CacheControllerTTL, settings.CheckQueryCacheTTL, maxIteratorCacheTTL(settings), cachecontroller.WithLogger(s.Logger))
 	}
 
 	// The default behavior is to use the same cache instance for both the
@@ -134,10 +135,21 @@ func NewSharedDatastoreResources(
 
 	// Only create a shadow cache controller if it wasn't already set via opts.
 	if settings.ShouldCreateShadowCacheController() && s.ShadowCacheController == s.CacheController {
-		s.ShadowCacheController = cachecontroller.NewCacheController(ds, s.ShadowCheckCache, settings.CacheControllerTTL, settings.CheckQueryCacheTTL, settings.CheckIteratorCacheTTL, cachecontroller.WithLogger(s.Logger))
+		s.ShadowCacheController = cachecontroller.NewCacheController(ds, s.ShadowCheckCache, settings.CacheControllerTTL, settings.CheckQueryCacheTTL, maxIteratorCacheTTL(settings), cachecontroller.WithLogger(s.Logger))
 	}
 
 	return s, nil
+}
+
+// maxIteratorCacheTTL returns the longest lifetime (base TTL plus max jitter) of a Check or ListObjects iterator cache entry.
+func maxIteratorCacheTTL(settings serverconfig.CacheSettings) time.Duration {
+	ttl := max(settings.CheckIteratorCacheTTL, settings.ListObjectsIteratorCacheTTL)
+	jitterPercentage := time.Duration(min(settings.CacheTTLJitterPercentage, 100))
+	maxJitter := ttl/100*jitterPercentage + ttl%100*jitterPercentage/100
+	if maxJitter > time.Duration(math.MaxInt64)-ttl {
+		return time.Duration(math.MaxInt64)
+	}
+	return ttl + maxJitter
 }
 
 func (s *SharedDatastoreResources) Close() {
