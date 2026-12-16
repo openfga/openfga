@@ -1252,6 +1252,10 @@ func TestDefaultConfig(t *testing.T) {
 	require.True(t, val.Exists())
 	require.Equal(t, val.String(), cfg.Log.Format)
 
+	val = res.Get("properties.log.properties.samplingEnabled.default")
+	require.True(t, val.Exists())
+	require.Equal(t, val.Bool(), cfg.Log.SamplingEnabled)
+
 	val = res.Get("properties.maxTuplesPerWrite.default")
 	require.True(t, val.Exists())
 	require.EqualValues(t, val.Int(), cfg.MaxTuplesPerWrite)
@@ -1599,6 +1603,39 @@ func TestParseConfigCacheTTLJitterPercentageFromFlag(t *testing.T) {
 	cfg, err := ReadConfig()
 	require.NoError(t, err)
 	require.Equal(t, uint32(17), cfg.CacheTTLJitterPercentage)
+}
+
+func TestParseConfigLogSampling(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		env  string
+		yaml string
+		want bool
+	}{
+		{name: "default", want: true},
+		{name: "flag", args: []string{"--log-sampling-enabled=false"}},
+		{name: "environment", env: "false"},
+		{name: "yaml", yaml: "log:\n  samplingEnabled: false\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			t.Setenv("OPENFGA_LOG_SAMPLING_ENABLED", tc.env)
+			util.PrepareTempConfigFile(t, tc.yaml)
+
+			runCmd := NewRunCommand()
+			runCmd.RunE = func(_ *cobra.Command, _ []string) error { return nil }
+			rootCmd := cmd.NewRootCommand()
+			rootCmd.AddCommand(runCmd)
+			rootCmd.SetArgs(append([]string{"run"}, tc.args...))
+			require.NoError(t, rootCmd.Execute())
+
+			cfg, err := ReadConfig()
+			require.NoError(t, err)
+			require.Equal(t, tc.want, cfg.Log.SamplingEnabled)
+		})
+	}
 }
 
 func TestParseConfigCacheTTLJitterPercentageFromEnv(t *testing.T) {
