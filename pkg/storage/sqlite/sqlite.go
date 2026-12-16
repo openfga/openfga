@@ -11,7 +11,6 @@ import (
 	"time"
 
 	sq "github.com/Masterminds/squirrel"
-	"github.com/oklog/ulid/v2"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"go.opentelemetry.io/otel"
@@ -447,10 +446,14 @@ func (s *Datastore) write(
 
 	changeLogItems := make([][]interface{}, 0, len(deletes)+len(writes))
 
-	// ensures increasingly unique values within a single thread
-	entropy := ulid.DefaultEntropy()
+	// Deletes take their IDs before writes, so a tuple deleted and written again in this request
+	// reads back in that order from ReadChanges.
+	nextID := sqlcommon.NewOrderedULIDs(now, len(deletes)+len(writes))
 
 	deleteConditions := sq.Or{}
+
+	// Tuples deleted by this request. A write of one of them inserts it again instead of being a duplicate.
+	deleted := make(map[string]struct{}, len(deletes))
 
 	// 4. For deletes
 	// a. If on_missing: error ( default behavior ):
@@ -463,7 +466,8 @@ func (s *Datastore) write(
 	// - Execute DELETEs as a single statement.
 	//   On conflict ( row count != delete count ) - rollback & return a HTTP 409 Conflict error
 	for _, tk := range deletes {
-		if _, ok := existing[tupleUtils.TupleKeyToString(tk)]; !ok {
+		key := tupleUtils.TupleKeyToString(tk)
+		if _, ok := existing[key]; !ok {
 			// If the tuple does not exist, we can not delete it.
 			switch opts.OnMissingDelete {
 			case storage.OnMissingDeleteIgnore:
@@ -478,7 +482,9 @@ func (s *Datastore) write(
 			}
 		}
 
-		id := ulid.MustNew(ulid.Timestamp(now), entropy).String()
+		deleted[key] = struct{}{}
+
+		id := nextID()
 		objectType, objectID := tupleUtils.SplitObject(tk.GetObject())
 		userObjectType, userObjectID, userRelation := tupleUtils.ToUserParts(tk.GetUser())
 
@@ -520,8 +526,15 @@ func (s *Datastore) write(
 	// - For rows that DO NOT exist in DB - create both INSERT tuple & INSERT changelog statements
 	// c. Execute INSERTs as a single statement
 	//   On error, return 409 Conflict
+	// A tuple that is also deleted in this request doesn't count as existing: the DELETEs run before the INSERTs,
+	// so it is inserted again, e.g. with a new condition.
 	for _, tk := range writes {
-		if existingTuple, ok := existing[tupleUtils.TupleKeyToString(tk)]; ok {
+		key := tupleUtils.TupleKeyToString(tk)
+		existingTuple, ok := existing[key]
+		if _, isDeleted := deleted[key]; isDeleted {
+			ok = false
+		}
+		if ok {
 			// If the tuple exists, we can not write it.
 			switch opts.OnDuplicateInsert {
 			case storage.OnDuplicateInsertIgnore:
@@ -542,7 +555,7 @@ func (s *Datastore) write(
 			}
 		}
 
-		id := ulid.MustNew(ulid.Timestamp(now), entropy).String()
+		id := nextID()
 		objectType, objectID := tupleUtils.SplitObject(tk.GetObject())
 		userObjectType, userObjectID, userRelation := tupleUtils.ToUserParts(tk.GetUser())
 

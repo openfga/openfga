@@ -842,6 +842,24 @@ func selectExistingRowsForWrite(ctx context.Context, dbInfo *DBInfo, store strin
 	return nil
 }
 
+// NewOrderedULIDs returns a function that hands out n ULIDs for the given time in increasing order.
+// The IDs are made up front and sorted because ulid.DefaultEntropy() is shared: when another goroutine
+// makes a ULID for a different millisecond in between, its monotonic entropy resets, and a later ID
+// for the same millisecond can sort before an earlier one.
+func NewOrderedULIDs(now time.Time, n int) func() string {
+	entropy := ulid.DefaultEntropy()
+	ids := make([]string, n)
+	for i := range ids {
+		ids[i] = ulid.MustNew(ulid.Timestamp(now), entropy).String()
+	}
+	sort.Strings(ids)
+	return func() string {
+		id := ids[0]
+		ids = ids[1:]
+		return id
+	}
+}
+
 // GetDeleteWriteChangelogItems constructs the delete conditions, write items, and changelog items.
 func GetDeleteWriteChangelogItems(
 	store string,
@@ -849,10 +867,14 @@ func GetDeleteWriteChangelogItems(
 	writeData WriteData) (sq.Or, [][]interface{}, [][]interface{}, error) {
 	changeLogItems := make([][]interface{}, 0, len(writeData.Deletes)+len(writeData.Writes))
 
-	// ensures increasingly unique values within a single thread
-	entropy := ulid.DefaultEntropy()
+	// Deletes take their IDs before writes, so a tuple deleted and written again in this request
+	// reads back in that order from ReadChanges.
+	nextID := NewOrderedULIDs(writeData.Now, len(writeData.Deletes)+len(writeData.Writes))
 
 	deleteConditions := sq.Or{}
+
+	// Tuples deleted by this request. A write of one of them inserts it again instead of being a duplicate.
+	deleted := make(map[string]struct{}, len(writeData.Deletes))
 
 	// 1. For Deletes
 	// a. If on_missing: error ( default behavior ):
@@ -865,7 +887,8 @@ func GetDeleteWriteChangelogItems(
 	// - Execute DELETEs as a single statement.
 	//   On conflict ( row count != delete count ) - rollback & return a HTTP 409 Conflict error
 	for _, tk := range writeData.Deletes {
-		if _, ok := existing[tupleUtils.TupleKeyToString(tk)]; !ok {
+		key := tupleUtils.TupleKeyToString(tk)
+		if _, ok := existing[key]; !ok {
 			// If the tuple does not exist, we can not delete it.
 			switch writeData.Opts.OnMissingDelete {
 			case storage.OnMissingDeleteIgnore:
@@ -880,7 +903,9 @@ func GetDeleteWriteChangelogItems(
 			}
 		}
 
-		id := ulid.MustNew(ulid.Timestamp(writeData.Now), entropy).String()
+		deleted[key] = struct{}{}
+
+		id := nextID()
 		objectType, objectID := tupleUtils.SplitObject(tk.GetObject())
 
 		deleteConditions = append(deleteConditions, sq.Eq{
@@ -917,8 +942,15 @@ func GetDeleteWriteChangelogItems(
 	// - For rows that DO NOT exist in DB - create both INSERT tuple & INSERT changelog statements
 	// c. Execute INSERTs as a single statement
 	//   On error, return 409 Conflict
+	// A tuple that is also deleted in this request doesn't count as existing: the DELETEs run before the INSERTs,
+	// so it is inserted again, e.g. with a new condition.
 	for _, tk := range writeData.Writes {
-		if existingTuple, ok := existing[tupleUtils.TupleKeyToString(tk)]; ok {
+		key := tupleUtils.TupleKeyToString(tk)
+		existingTuple, ok := existing[key]
+		if _, isDeleted := deleted[key]; isDeleted {
+			ok = false
+		}
+		if ok {
 			// If the tuple exists, we can not write it.
 			switch writeData.Opts.OnDuplicateInsert {
 			case storage.OnDuplicateInsertIgnore:
@@ -939,7 +971,7 @@ func GetDeleteWriteChangelogItems(
 			}
 		}
 
-		id := ulid.MustNew(ulid.Timestamp(writeData.Now), entropy).String()
+		id := nextID()
 		objectType, objectID := tupleUtils.SplitObject(tk.GetObject())
 
 		conditionName, conditionContext, err := MarshalRelationshipCondition(tk.GetCondition())
