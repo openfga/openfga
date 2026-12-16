@@ -821,7 +821,7 @@ func createRecursiveRelations(b *testing.B, ctx context.Context, datastore stora
 	b.Helper()
 	objID := 0
 	for objID < numTuples {
-		tuples := make([]*openfgav1.TupleKey, datastore.MaxTuplesPerWrite())
+		tuples := make([]*openfgav1.TupleKey, 0, datastore.MaxTuplesPerWrite())
 
 		for j := 0; j < datastore.MaxTuplesPerWrite(); j++ {
 			// Every 10th item, make user:justin the leaf
