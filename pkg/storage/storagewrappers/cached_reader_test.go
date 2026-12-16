@@ -1144,3 +1144,63 @@ func TestCachedTupleReader_CacheRoundTrip(t *testing.T) {
 
 	iter2.Stop()
 }
+
+func TestCachedTupleReader_Read_BypassesCacheForPartialFilters(t *testing.T) {
+	t.Cleanup(func() {
+		goleak.VerifyNone(t)
+	})
+
+	testCases := map[string]storage.ReadFilter{
+		"empty_object": {
+			Object:   "",
+			Relation: "viewer",
+			User:     "user:anne",
+		},
+		"type_only_object": {
+			Object:   "document:",
+			Relation: "viewer",
+			User:     "user:anne",
+		},
+		"empty_relation": {
+			Object:   "document:1",
+			Relation: "",
+			User:     "user:anne",
+		},
+		"empty_filter": {},
+	}
+
+	for name, filter := range testCases {
+		t.Run(name, func(t *testing.T) {
+			mockController := gomock.NewController(t)
+			defer mockController.Finish()
+
+			mockCache := mocks.NewMockInMemoryCache[any](mockController)
+			mockReader := mocks.NewMockRelationshipTupleReader(mockController)
+
+			storeID := ulid.Make().String()
+
+			// Invalidation keys are scoped to object#relation, so partial filters must never touch the cache.
+			mockCache.EXPECT().Get(gomock.Any()).Times(0)
+			mockCache.EXPECT().Set(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+
+			expectedIter := storage.NewStaticTupleIterator([]*openfgav1.Tuple{
+				{Key: tuple.NewTupleKey("document:1", "viewer", "user:anne")},
+			})
+			mockReader.EXPECT().Read(gomock.Any(), storeID, filter, storage.ReadOptions{}).Return(expectedIter, nil).Times(1)
+
+			var wg sync.WaitGroup
+			var sf singleflight.Group
+			reader := NewCachedTupleReader(context.Background(), mockReader, mockCache, 100, time.Minute, &sf, &wg, time.Second)
+
+			iter, err := reader.Read(context.Background(), storeID, filter, storage.ReadOptions{})
+			require.NoError(t, err)
+			defer iter.Stop()
+
+			require.Equal(t, expectedIter, iter)
+
+			tp, err := iter.Next(context.Background())
+			require.NoError(t, err)
+			require.Equal(t, "document:1", tp.GetKey().GetObject())
+		})
+	}
+}
