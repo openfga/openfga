@@ -589,7 +589,7 @@ func TestWriteAuthorizationModel(t *testing.T) {
 			setMock: func(mockDatastore *mockstorage.MockOpenFGADatastore) {},
 			request: &openfgav1.WriteAuthorizationModelRequest{
 				StoreId:       storeID,
-				SchemaVersion: typesystem.SchemaVersion1_0,
+				SchemaVersion: "1.0",
 				TypeDefinitions: []*openfgav1.TypeDefinition{
 					{
 						Type: "document",
