@@ -14,6 +14,7 @@ Try to keep listed changes to a concise bulleted list of simple explanations of 
 ### Changed
 - Replaced the typed query AST and `Querier` interface (added in v1.23.0) with a `Subproblem` AST and a `Solver` interface that resolves a whole subproblem per call (see `pkg/storage/adapter`). The SQLite `Querier` implementation has been removed and will be replaced in a follow-up PR. [#3493](https://github.com/openfga/openfga/pull/3493)
   - **Breaking change:** This only applies if you use openfga as a library **and** either implement a custom `RelationshipTupleReader` or call the SQLite datastore's `Querier` method. The interface's `Querier` method has been replaced by `Solver`; returning `nil` is safe but skips future query optimizations. The SQLite `Querier` implementation has been removed, so its callers must stop using it.
+- Unless `--context-propagation-to-datastore` is enabled, `Solver.Solve` ignores request cancellation (but still honors the request deadline), so a cancelled request doesn't abort an in-flight query and churn database connections. [#3494](https://github.com/openfga/openfga/pull/3494)
 
 ### Security
 - Addressed [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051) by updating `golang.org/x/net` to v0.64.0 and `golang.org/x/term` to v0.48.0, and moved the build toolchain and Docker builder image to Go 1.27.5.
