@@ -10,6 +10,7 @@ Try to keep listed changes to a concise bulleted list of simple explanations of 
 ### Added
 - Added an opt-in cache for each store's latest authorization model (`--datastore-latest-authorization-model-cache-ttl`, default `0s` = disabled) to skip a datastore lookup on requests without an `authorization_model_id`. Other nodes may serve the previous latest model for up to the TTL after a model write. See [docs/caching.md](docs/caching.md). [#3483](https://github.com/openfga/openfga/pull/3483)
 - Added additional coverage to the check matrix tests, specifically `and` relations combined with `but not` where the leaf is a TTU, userset, or wildcard. [#3446](https://github.com/openfga/openfga/pull/3446)
+- Added a `SingleflightTupleReader` which runs concurrent identical `adapter.Solver.Solve` calls within a request once and shares their result between callers. Only used in Check when both experimentals `weighted_graph_check` & `check_sql_optimizations` enabled. [#3464](https://github.com/openfga/openfga/issues/3464)
 
 ### Changed
 - Replaced the typed query AST and `Querier` interface (added in v1.23.0) with a `Subproblem` AST and a `Solver` interface that resolves a whole subproblem per call (see `pkg/storage/adapter`). The SQLite `Querier` implementation has been removed and will be replaced in a follow-up PR. [#3493](https://github.com/openfga/openfga/pull/3493)
