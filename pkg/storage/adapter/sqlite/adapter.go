@@ -335,21 +335,6 @@ func (q *query) conditionedFilters() []conditionedFilter {
 			fs[i].conds = append(fs[i].conds, l.cond)
 		}
 	}
-
-	// Optional, only shortens the SQL: when a relation's concrete and wildcard subjects allow the same
-	// conditions, we can merge them into one filter and omit user_object_id from it.
-	for i := range fs {
-		slices.Sort(fs[i].conds) // so that slices.Equal can compare conditions
-	}
-	for i := 0; i < len(fs); i++ {
-		for j := i + 1; j < len(fs); j++ {
-			if fs[j].rel == fs[i].rel && fs[j].noCond == fs[i].noCond && slices.Equal(fs[j].conds, fs[i].conds) {
-				fs[i].subj |= fs[j].subj
-				fs = slices.Delete(fs, j, j+1)
-				break // a relation has at most two filters: concrete and wildcard
-			}
-		}
-	}
 	return fs
 }
 

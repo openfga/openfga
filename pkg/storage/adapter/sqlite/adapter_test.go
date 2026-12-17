@@ -181,8 +181,9 @@ func TestSolve(t *testing.T) {
 			subjectID: "alice", objectID: "4", cond: true,
 			rewrite: wildTree(leaf("wc_a", "user", "bh"), leaf("wc_b", "user:*", "dev"), leaf("wc_d", "user", "dev"), leaf("wc_d", "user:*", "dev")),
 			query: selectRowsID + "relation IN (?, ?, ?) AND user_object_type = ? AND user_relation = ? AND user_object_id IN (?, ?) AND user_type IN ('user', 'userset')" +
-				" AND ((relation = ? AND user_object_id = ? AND condition_name = ?) OR (relation = ? AND user_object_id = ? AND condition_name = ?) OR (relation = ? AND condition_name = ?))",
-			args:    []any{store, "resource", "4", "wc_a", "wc_b", "wc_d", "user", "", "alice", "*", "wc_a", "alice", "bh", "wc_b", "*", "dev", "wc_d", "dev"},
+				" AND ((relation = ? AND user_object_id = ? AND condition_name = ?) OR (relation = ? AND user_object_id = ? AND condition_name = ?)" +
+				" OR (relation = ? AND user_object_id = ? AND condition_name = ?) OR (relation = ? AND user_object_id = ? AND condition_name = ?))",
+			args:    []any{store, "resource", "4", "wc_a", "wc_b", "wc_d", "user", "", "alice", "*", "wc_a", "alice", "bh", "wc_b", "*", "dev", "wc_d", "alice", "dev", "wc_d", "*", "dev"},
 			allowed: true,
 			rows:    []adapter.TupleRow{{ObjectID: "*", Relation: "wc_d", ConditionName: "dev"}},
 		},
@@ -201,7 +202,7 @@ func TestSolve(t *testing.T) {
 			rewrite: wildTree(leaf("wc_a", "user:*", "bh"), leaf("wc_b", "user:*", "dev"), leaf("wc_d", "user:*", "dev"), leaf("wc_d", "user:*", "bh")),
 			query: selectRows + "relation IN (?, ?, ?) AND user_object_type = ? AND user_relation = ? AND user_object_id = ? AND user_type = 'userset'" +
 				" AND ((relation = ? AND condition_name = ?) OR (relation = ? AND condition_name = ?) OR (relation = ? AND condition_name IN (?, ?)))",
-			args:    []any{store, "resource", "4", "wc_a", "wc_b", "wc_d", "user", "", "*", "wc_a", "bh", "wc_b", "dev", "wc_d", "bh", "dev"},
+			args:    []any{store, "resource", "4", "wc_a", "wc_b", "wc_d", "user", "", "*", "wc_a", "bh", "wc_b", "dev", "wc_d", "dev", "bh"},
 			allowed: true,
 			rows: []adapter.TupleRow{
 				{ObjectID: "*", Relation: "wc_a", ConditionName: "bh"},
