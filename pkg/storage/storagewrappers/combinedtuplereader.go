@@ -43,8 +43,8 @@ type CombinedTupleReader struct {
 
 var _ storage.RelationshipTupleReader = (*CombinedTupleReader)(nil)
 
-// Querier returns nil because the delegate's Querier would ignore contextual tuples.
-func (c *CombinedTupleReader) Querier(openfgav1.ConsistencyPreference) adapter.Querier {
+// Solver returns nil because the delegate's Solver would ignore contextual tuples.
+func (c *CombinedTupleReader) Solver(openfgav1.ConsistencyPreference) adapter.Solver {
 	return nil
 }
 
