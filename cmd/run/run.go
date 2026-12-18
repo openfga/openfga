@@ -41,7 +41,6 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
 	semconv "go.opentelemetry.io/otel/semconv/v1.12.0"
-	"go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -502,7 +501,7 @@ func (s *ServerContext) telemetryConfig(config *serverconfig.Config) func(contex
 			return errors.Join(tp.ForceFlush(ctx), tp.Shutdown(ctx))
 		}
 	}
-	otel.SetTracerProvider(noop.NewTracerProvider())
+	otel.SetTracerProvider(telemetry.NewNoopTracerProvider())
 	return func(_ context.Context) error {
 		return nil
 	}
