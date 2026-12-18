@@ -1,8 +1,16 @@
 package telemetry
 
 import (
+	"context"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 func TestResolveOTLPSecurity(t *testing.T) {
@@ -219,6 +227,99 @@ func TestResolveSampler(t *testing.T) {
 				if !strings.Contains(desc, must) {
 					t.Errorf("ResolveSampler(%q, %v).Description() = %q, want it to contain %q", tt.samplerName, tt.ratio, desc, must)
 				}
+			}
+		})
+	}
+}
+
+func TestNewNoopTracerProvider(t *testing.T) {
+	tp := NewNoopTracerProvider()
+	tracer := tp.Tracer("openfga/test")
+
+	baseCtx := context.Background()
+	gotCtx, span := tracer.Start(baseCtx, "check")
+	if gotCtx != baseCtx {
+		t.Fatal("Start must return input context unchanged")
+	}
+	require.False(t, span.IsRecording())
+
+	// Propagated parent span context on the incoming ctx must remain visible
+	// via trace.SpanFromContext because Start does not wrap ctx.
+	parentSC := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID:    trace.TraceID{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
+		SpanID:     trace.SpanID{1, 2, 3, 4, 5, 6, 7, 8},
+		TraceFlags: trace.FlagsSampled,
+		Remote:     true,
+	})
+	parentCtx := trace.ContextWithRemoteSpanContext(baseCtx, parentSC)
+	gotParentCtx, parentSpan := tracer.Start(parentCtx, "check-with-parent")
+	if gotParentCtx != parentCtx {
+		t.Fatal("Start must return parent context unchanged")
+	}
+	require.False(t, parentSpan.IsRecording())
+	require.Equal(t, parentSC, trace.SpanFromContext(gotParentCtx).SpanContext())
+
+	// Non-recording span operations must be safe no-ops.
+	span.SetAttributes(attribute.String("k", "v"))
+	span.RecordError(context.Canceled)
+	span.SetStatus(codes.Error, "err")
+	span.AddEvent("evt")
+	span.End()
+
+	// Verify tracers obtained via otel.Tracer before SetTracerProvider
+	// delegate to NewNoopTracerProvider without wrapping context or allocating.
+	globalTracer := otel.Tracer("openfga/test-disabled-tracer")
+	prev := otel.GetTracerProvider()
+	otel.SetTracerProvider(NewNoopTracerProvider())
+	t.Cleanup(func() {
+		otel.SetTracerProvider(prev)
+	})
+
+	gotGlobalCtx, globalSpan := globalTracer.Start(parentCtx, "check-global")
+	if gotGlobalCtx != parentCtx {
+		t.Fatal("global Tracer.Start must return parent context unchanged")
+	}
+	require.False(t, globalSpan.IsRecording())
+	require.Equal(t, parentSC, trace.SpanFromContext(gotGlobalCtx).SpanContext())
+	globalSpan.End()
+
+	allocs := testing.AllocsPerRun(1000, func() {
+		_, s := globalTracer.Start(parentCtx, "check-alloc")
+		s.End()
+	})
+	require.Zero(t, allocs, "expected zero allocations per Start/End when using NewNoopTracerProvider")
+}
+
+func BenchmarkNoopTracerProviderStart(b *testing.B) {
+	parentSC := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: trace.TraceID{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
+		SpanID:  trace.SpanID{1, 2, 3, 4, 5, 6, 7, 8},
+		Remote:  true,
+	})
+	baseCtx := trace.ContextWithRemoteSpanContext(context.Background(), parentSC)
+
+	for _, tc := range []struct {
+		name string
+		tr   trace.Tracer
+	}{
+		{name: "passthrough", tr: NewNoopTracerProvider().Tracer("bench")},
+		{name: "otel_noop", tr: noop.NewTracerProvider().Tracer("bench")},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				c1, s1 := tc.tr.Start(baseCtx, "step-1")
+				c2, s2 := tc.tr.Start(c1, "step-2")
+				c3, s3 := tc.tr.Start(c2, "step-3")
+				c4, s4 := tc.tr.Start(c3, "step-4")
+				c5, s5 := tc.tr.Start(c4, "step-5")
+				s5.End()
+				s4.End()
+				s3.End()
+				s2.End()
+				s1.End()
+				_ = c5
 			}
 		})
 	}
