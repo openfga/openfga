@@ -318,8 +318,8 @@ func (s *Datastore) Close() {
 	}
 }
 
-// Querier see [storage.RelationshipTupleReader].Querier.
-func (s *Datastore) Querier(_ openfgav1.ConsistencyPreference) adapter.Querier {
+// Solver see [storage.RelationshipTupleReader].Solver.
+func (s *Datastore) Solver(consistency openfgav1.ConsistencyPreference) adapter.Solver {
 	return nil
 }
 
