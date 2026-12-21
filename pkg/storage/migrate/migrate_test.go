@@ -96,8 +96,7 @@ func TestMigrateTimeoutAndPingTimeoutUnset(t *testing.T) {
 }
 
 // migrateAndExit runs the migrations with Timeout and PingTimeout unset in the child process.
-// It exits directly, so TestMain doesn't remove the database containers that other test
-// processes share.
+// It never returns, because the rest of the test would start another child.
 func migrateAndExit(uri string) {
 	if err := migrate.RunMigrations(migrate.MigrationConfig{Engine: "sqlite", URI: uri}); err != nil {
 		fmt.Fprintln(os.Stderr, err)
