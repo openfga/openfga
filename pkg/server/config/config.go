@@ -519,6 +519,22 @@ func (cfg *Config) VerifyServerSettings() error {
 		return fmt.Errorf("config 'maxConcurrentReadsForListUsers' cannot be 0")
 	}
 
+	if cfg.MaxTuplesPerWrite <= 0 {
+		return fmt.Errorf("config 'maxTuplesPerWrite' must be greater than 0")
+	}
+
+	if cfg.MaxTypesPerAuthorizationModel <= 0 {
+		return fmt.Errorf("config 'maxTypesPerAuthorizationModel' must be greater than 0")
+	}
+
+	if cfg.MaxAuthorizationModelSizeInBytes <= 0 {
+		return fmt.Errorf("config 'maxAuthorizationModelSizeInBytes' must be greater than 0")
+	}
+
+	if cfg.MaxChecksPerBatchCheck == 0 {
+		return fmt.Errorf("config 'maxChecksPerBatchCheck' cannot be 0")
+	}
+
 	if err := cfg.verifyRequestDurationDatastoreQueryCountBuckets(); err != nil {
 		return err
 	}

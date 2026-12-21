@@ -676,6 +676,60 @@ func TestVerifyServerSettings(t *testing.T) {
 		require.EqualError(t, err, "config 'maxConcurrentReadsForListUsers' cannot be 0")
 	})
 
+	t.Run("entity_limits_must_be_positive", func(t *testing.T) {
+		tests := []struct {
+			name   string
+			mutate func(cfg *Config)
+			err    string
+		}{
+			{
+				name:   "maxTuplesPerWrite_zero",
+				mutate: func(cfg *Config) { cfg.MaxTuplesPerWrite = 0 },
+				err:    "config 'maxTuplesPerWrite' must be greater than 0",
+			},
+			{
+				name:   "maxTuplesPerWrite_negative",
+				mutate: func(cfg *Config) { cfg.MaxTuplesPerWrite = -1 },
+				err:    "config 'maxTuplesPerWrite' must be greater than 0",
+			},
+			{
+				name:   "maxTypesPerAuthorizationModel_zero",
+				mutate: func(cfg *Config) { cfg.MaxTypesPerAuthorizationModel = 0 },
+				err:    "config 'maxTypesPerAuthorizationModel' must be greater than 0",
+			},
+			{
+				name:   "maxTypesPerAuthorizationModel_negative",
+				mutate: func(cfg *Config) { cfg.MaxTypesPerAuthorizationModel = -1 },
+				err:    "config 'maxTypesPerAuthorizationModel' must be greater than 0",
+			},
+			{
+				name:   "maxAuthorizationModelSizeInBytes_zero",
+				mutate: func(cfg *Config) { cfg.MaxAuthorizationModelSizeInBytes = 0 },
+				err:    "config 'maxAuthorizationModelSizeInBytes' must be greater than 0",
+			},
+			{
+				name:   "maxAuthorizationModelSizeInBytes_negative",
+				mutate: func(cfg *Config) { cfg.MaxAuthorizationModelSizeInBytes = -1 },
+				err:    "config 'maxAuthorizationModelSizeInBytes' must be greater than 0",
+			},
+			{
+				name:   "maxChecksPerBatchCheck_zero",
+				mutate: func(cfg *Config) { cfg.MaxChecksPerBatchCheck = 0 },
+				err:    "config 'maxChecksPerBatchCheck' cannot be 0",
+			},
+		}
+
+		for _, test := range tests {
+			t.Run(test.name, func(t *testing.T) {
+				cfg := DefaultConfig()
+				test.mutate(cfg)
+
+				err := cfg.VerifyServerSettings()
+				require.EqualError(t, err, test.err)
+			})
+		}
+	})
+
 	t.Run("empty_request_duration_datastore_query_count_buckets", func(t *testing.T) {
 		cfg := DefaultConfig()
 		cfg.RequestDurationDatastoreQueryCountBuckets = []string{}
