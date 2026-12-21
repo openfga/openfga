@@ -209,6 +209,31 @@ func TestServerPanicIfValidationsFail(t *testing.T) {
 		})
 	})
 
+	t.Run("errors_when_latest_authorization_model_cache_ttl_is_negative", func(t *testing.T) {
+		require.PanicsWithError(t, "failed to construct the OpenFGA server: latest authorization model cache TTL must not be negative", func() {
+			mockController := gomock.NewController(t)
+			defer mockController.Finish()
+			mockDatastore := mockstorage.NewMockOpenFGADatastore(mockController)
+			_ = MustNewServerWithOpts(
+				WithDatastore(mockDatastore),
+				WithLatestAuthorizationModelCacheTTL(-time.Second),
+			)
+		})
+	})
+
+	t.Run("accepts_positive_latest_authorization_model_cache_ttl", func(t *testing.T) {
+		mockController := gomock.NewController(t)
+		defer mockController.Finish()
+		mockDatastore := mockstorage.NewMockOpenFGADatastore(mockController)
+		mockDatastore.EXPECT().Close().AnyTimes()
+		s, err := NewServerWithOpts(
+			WithDatastore(mockDatastore),
+			WithLatestAuthorizationModelCacheTTL(time.Minute),
+		)
+		require.NoError(t, err)
+		t.Cleanup(s.Close)
+	})
+
 	t.Run("errors_when_access_control_store_id_is_not_a_valid_ulid", func(t *testing.T) {
 		require.PanicsWithError(t, "failed to construct the OpenFGA server: config '--access-control-store-id' must be a valid ULID", func() {
 			mockController := gomock.NewController(t)

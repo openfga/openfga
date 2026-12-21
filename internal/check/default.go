@@ -9,7 +9,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"golang.org/x/sync/errgroup"
 
-	authzGraph "github.com/openfga/language/pkg/go/graph"
+	"github.com/openfga/language/pkg/go/graph"
 
 	"github.com/openfga/openfga/internal/concurrency"
 	"github.com/openfga/openfga/internal/modelgraph"
@@ -17,7 +17,7 @@ import (
 	"github.com/openfga/openfga/pkg/tuple"
 )
 
-type defaultStrategyHandler func(context.Context, *Request, *authzGraph.WeightedAuthorizationModelEdge, storage.TupleKeyIterator, chan requestMsg)
+type defaultStrategyHandler func(context.Context, *Request, *graph.WeightedAuthorizationModelEdge, storage.TupleKeyIterator, chan requestMsg)
 
 type requestMsg struct {
 	err error
@@ -38,9 +38,29 @@ func NewDefault(model *modelgraph.AuthorizationModelGraph, resolver CheckResolve
 	}
 }
 
+var _ GroupStrategy = (*DefaultStrategy)(nil)
+var _ EdgeStrategy = (*DefaultStrategy)(nil)
+
+// ExecuteOperator explodes the group into single-edge LogicalEdges and combines them with the
+// group's Operator.
+func (s *DefaultStrategy) ExecuteOperator(ctx context.Context, req *Request, edge *LogicalEdge) (*Response, error) {
+	edges := edge.Explode()
+	switch edge.Operator {
+	case graph.UnionOperator:
+		// nil visited: a group LogicalEdge holds only weight-1 edges, which are never cyclic or recursive.
+		return s.resolver.ResolveUnionEdges(ctx, req, edges, nil)
+	case graph.IntersectionOperator:
+		return s.resolver.ResolveIntersectionEdges(ctx, req, edges)
+	case graph.ExclusionOperator:
+		return s.resolver.ResolveExclusionEdges(ctx, req, edges)
+	default:
+		return nil, ErrPanicRequest
+	}
+}
+
 // defaultUserset will check userset path.
 // This is the slow path as it requires dispatch on all its children.
-func (s *DefaultStrategy) Userset(ctx context.Context, req *Request, edge *authzGraph.WeightedAuthorizationModelEdge, iter storage.TupleKeyIterator, visited *sync.Map) (*Response, error) {
+func (s *DefaultStrategy) Userset(ctx context.Context, req *Request, edge *graph.WeightedAuthorizationModelEdge, iter storage.TupleKeyIterator, visited *sync.Map) (*Response, error) {
 	ctx, span := tracer.Start(ctx, "default.Userset")
 	defer span.End()
 
@@ -51,7 +71,7 @@ func (s *DefaultStrategy) Userset(ctx context.Context, req *Request, edge *authz
 	return res, err
 }
 
-func (s *DefaultStrategy) userset(ctx context.Context, req *Request, edge *authzGraph.WeightedAuthorizationModelEdge, iter storage.TupleKeyIterator, out chan requestMsg) {
+func (s *DefaultStrategy) userset(ctx context.Context, req *Request, edge *graph.WeightedAuthorizationModelEdge, iter storage.TupleKeyIterator, out chan requestMsg) {
 	defer close(out)
 	for {
 		t, err := iter.Next(ctx)
@@ -71,7 +91,7 @@ func (s *DefaultStrategy) userset(ctx context.Context, req *Request, edge *authz
 	}
 }
 
-func (s *DefaultStrategy) TTU(ctx context.Context, req *Request, edge *authzGraph.WeightedAuthorizationModelEdge, iter storage.TupleKeyIterator, visited *sync.Map) (*Response, error) {
+func (s *DefaultStrategy) TTU(ctx context.Context, req *Request, edge *graph.WeightedAuthorizationModelEdge, iter storage.TupleKeyIterator, visited *sync.Map) (*Response, error) {
 	ctx, span := tracer.Start(ctx, "default.TTU")
 	defer span.End()
 
@@ -82,7 +102,7 @@ func (s *DefaultStrategy) TTU(ctx context.Context, req *Request, edge *authzGrap
 	return res, err
 }
 
-func (s *DefaultStrategy) ttu(ctx context.Context, req *Request, edge *authzGraph.WeightedAuthorizationModelEdge, iter storage.TupleKeyIterator, out chan requestMsg) {
+func (s *DefaultStrategy) ttu(ctx context.Context, req *Request, edge *graph.WeightedAuthorizationModelEdge, iter storage.TupleKeyIterator, out chan requestMsg) {
 	defer close(out)
 	_, computedRelation := tuple.SplitObjectRelation(edge.GetTo().GetUniqueLabel())
 	for {
@@ -102,7 +122,7 @@ func (s *DefaultStrategy) ttu(ctx context.Context, req *Request, edge *authzGrap
 	}
 }
 
-func (s *DefaultStrategy) execute(ctx context.Context, req *Request, edge *authzGraph.WeightedAuthorizationModelEdge, iter storage.TupleKeyIterator, handler defaultStrategyHandler, visited *sync.Map) (*Response, error) {
+func (s *DefaultStrategy) execute(ctx context.Context, req *Request, edge *graph.WeightedAuthorizationModelEdge, iter storage.TupleKeyIterator, handler defaultStrategyHandler, visited *sync.Map) (*Response, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -131,12 +151,13 @@ func (s *DefaultStrategy) execute(ctx context.Context, req *Request, edge *authz
 			if !ok {
 				return &Response{Allowed: false}, err
 			}
+
 			if outcome.Err != nil {
 				err = outcome.Err
 				continue
 			}
 
-			if outcome.Res.Allowed {
+			if outcome.Res.GetAllowed() {
 				return outcome.Res, nil
 			}
 		}
