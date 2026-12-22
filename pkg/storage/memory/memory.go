@@ -851,12 +851,12 @@ func (s *MemoryBackend) ListStores(ctx context.Context, options storage.ListStor
 	}
 
 	if len(options.IDs) > 0 {
+		// Each matching store is kept once even if its ID is repeated in the
+		// filter, as in the SQL datastores.
 		filteredStores := make([]*openfgav1.Store, 0, len(stores))
-		for _, storeID := range options.IDs {
-			for _, store := range stores {
-				if store.GetId() == storeID {
-					filteredStores = append(filteredStores, store)
-				}
+		for _, store := range stores {
+			if slices.Contains(options.IDs, store.GetId()) {
+				filteredStores = append(filteredStores, store)
 			}
 		}
 		stores = filteredStores
