@@ -150,11 +150,18 @@ func (r *Resolver) subgraphHasConditions(req *Request, edge *graph.WeightedAutho
 		return true
 	}
 	for _, flattenedEdge := range flattened {
-		if edgeHasCondition(flattenedEdge) {
+		if edgeHasCondition(flattenedEdge) || isSetOperatorEdge(flattenedEdge) {
 			return true
 		}
 	}
 	return false
+}
+
+func isSetOperatorEdge(edge *graph.WeightedAuthorizationModelEdge) bool {
+	to := edge.GetTo()
+	return to != nil &&
+		to.GetNodeType() == graph.OperatorNode &&
+		(to.GetLabel() == graph.IntersectionOperator || to.GetLabel() == graph.ExclusionOperator)
 }
 
 func edgeHasCondition(edge *graph.WeightedAuthorizationModelEdge) bool {
