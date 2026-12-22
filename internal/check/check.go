@@ -138,6 +138,37 @@ func New(cfg Config) *Resolver {
 	return r
 }
 
+func (r *Resolver) subgraphHasConditions(req *Request, edge *graph.WeightedAuthorizationModelEdge) bool {
+	if edgeHasCondition(edge) {
+		return true
+	}
+	if edge.GetTo() == nil {
+		return false
+	}
+	flattened, err := r.model.FlattenNode(edge.GetTo(), req.GetUserType(), req.IsTypedWildcard(), "")
+	if err != nil {
+		return true
+	}
+	for _, flattenedEdge := range flattened {
+		if edgeHasCondition(flattenedEdge) || isSetOperatorEdge(flattenedEdge) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSetOperatorEdge(edge *graph.WeightedAuthorizationModelEdge) bool {
+	to := edge.GetTo()
+	return to != nil &&
+		to.GetNodeType() == graph.OperatorNode &&
+		(to.GetLabel() == graph.IntersectionOperator || to.GetLabel() == graph.ExclusionOperator)
+}
+
+func edgeHasCondition(edge *graph.WeightedAuthorizationModelEdge) bool {
+	conditions := edge.GetConditions()
+	return len(conditions) > 0 && (len(conditions) > 1 || conditions[0] != graph.NoCond)
+}
+
 func (r *Resolver) ResolveCheck(ctx context.Context, req *Request) (*Response, error) {
 	ctx, span := tracer.Start(ctx, "ResolveCheck", trace.WithAttributes(
 		attribute.String("consistency", req.GetConsistency().String()),
@@ -1248,7 +1279,9 @@ func (r *Resolver) specificTypeAndRelation(ctx context.Context, req *Request, ed
 	}
 
 	if w, _ := edge.GetWeight(req.GetUserType()); w == 2 {
-		possibleStrategies[WeightTwoStrategyName] = weight2Plan
+		if !r.subgraphHasConditions(req, edge) {
+			possibleStrategies[WeightTwoStrategyName] = weight2Plan
+		}
 	}
 
 	usersetKey := createUsersetPlanKey(req, edge.GetTo().GetUniqueLabel())
@@ -1324,7 +1357,9 @@ func (r *Resolver) ttu(ctx context.Context, req *Request, edge *graph.WeightedAu
 	}
 
 	if w, _ := edge.GetWeight(req.GetUserType()); w == 2 {
-		possibleStrategies[WeightTwoStrategyName] = weight2Plan
+		if !r.subgraphHasConditions(req, edge) {
+			possibleStrategies[WeightTwoStrategyName] = weight2Plan
+		}
 	}
 
 	planKey := createTTUPlanKey(req, tuplesetRelation, computedRelation)
