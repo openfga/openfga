@@ -7121,6 +7121,52 @@ func TestResolveCheck(t *testing.T) {
 	})
 }
 
+func TestSubgraphHasConditions(t *testing.T) {
+	model := testutils.MustTransformDSLToProtoWithID(`
+		model
+			schema 1.1
+		type user
+		type document
+			relations
+				define viewer: [user with in_region]
+				define editor: [document#viewer]
+		condition in_region(region: string) {
+			region == "eu"
+		}`)
+	mg, err := modelgraph.New(model)
+	require.NoError(t, err)
+
+	resolver := New(Config{Model: mg})
+	req, err := NewRequest(RequestParams{
+		StoreID:  ulid.Make().String(),
+		Model:    mg,
+		TupleKey: tuple.NewTupleKey("document:3", "editor", "user:anne"),
+	})
+	require.NoError(t, err)
+
+	edges, ok := mg.GetEdgesFromNodeID("document#editor")
+	require.True(t, ok)
+	require.NotEmpty(t, edges)
+	require.True(t, resolver.subgraphHasConditions(req, edges[0]))
+
+	unconditionalModel := testutils.MustTransformDSLToProtoWithID(`
+		model
+			schema 1.1
+		type user
+		type document
+			relations
+				define viewer: [user]
+				define editor: [document#viewer]`)
+	unconditionalGraph, err := modelgraph.New(unconditionalModel)
+	require.NoError(t, err)
+
+	unconditionalResolver := New(Config{Model: unconditionalGraph})
+	unconditionalEdges, ok := unconditionalGraph.GetEdgesFromNodeID("document#editor")
+	require.True(t, ok)
+	require.NotEmpty(t, unconditionalEdges)
+	require.False(t, unconditionalResolver.subgraphHasConditions(req, unconditionalEdges[0]))
+}
+
 func TestEdgeCacheKey_CollisionFreedom(t *testing.T) {
 	// EdgeCacheKey uses: storeID, modelID, object, user, relationDefinition, edgeType, to.UniqueLabel, tuplesetRelation, invariantCacheKey.
 	// All collision scenarios share the same relationDefinition across sibling edges (it's always set to the
