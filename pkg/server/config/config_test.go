@@ -42,6 +42,24 @@ func TestVerifyConfig(t *testing.T) {
 		require.EqualError(t, err, "config 'maxConcurrentReadsForListUsers' cannot be 0")
 	})
 
+	t.Run("planner_eviction_threshold_not_negative", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.Planner.EvictionThreshold = -time.Minute
+		cfg.Planner.CleanupInterval = time.Minute
+
+		err := cfg.Verify()
+		require.EqualError(t, err, "'planner.evictionThreshold' must be a non-negative time duration")
+	})
+
+	t.Run("planner_cleanup_interval_not_negative", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.Planner.EvictionThreshold = time.Minute
+		cfg.Planner.CleanupInterval = -time.Minute
+
+		err := cfg.Verify()
+		require.EqualError(t, err, "'planner.cleanupInterval' must be a non-negative time duration")
+	})
+
 	t.Run("grpc.MaxRecvMsgBytes_not_zero", func(t *testing.T) {
 		cfg := DefaultConfig()
 		cfg.GRPC.MaxRecvMsgBytes = 0

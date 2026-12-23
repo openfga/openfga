@@ -557,6 +557,14 @@ func (cfg *Config) VerifyServerSettings() error {
 		return errors.New("listUsersDeadline must be non-negative time duration")
 	}
 
+	if cfg.Planner.EvictionThreshold < 0 {
+		return errors.New("'planner.evictionThreshold' must be a non-negative time duration")
+	}
+
+	if cfg.Planner.CleanupInterval < 0 {
+		return errors.New("'planner.cleanupInterval' must be a non-negative time duration")
+	}
+
 	if cfg.MaxConditionEvaluationCost < 100 {
 		return errors.New("maxConditionsEvaluationCosts less than 100 can cause API compatibility problems with Conditions")
 	}
