@@ -286,6 +286,31 @@ func TestWriteAuthorizationModel(t *testing.T) {
 				},
 			},
 		},
+		`condition_fails_reserved_name`: {
+			setMock: func(mockDatastore *mockstorage.MockOpenFGADatastore) {},
+			request: &openfgav1.WriteAuthorizationModelRequest{
+				StoreId: storeID,
+				TypeDefinitions: []*openfgav1.TypeDefinition{
+					{
+						Type: "user",
+					},
+				},
+				SchemaVersion: typesystem.SchemaVersion1_1,
+				Conditions: map[string]*openfgav1.Condition{
+					"this": {
+						Name:       "this",
+						Expression: "param1 == 'ok'",
+						Parameters: map[string]*openfgav1.ConditionParamTypeRef{
+							"param1": {
+								TypeName: openfgav1.ConditionParamTypeRef_TYPE_NAME_STRING,
+							},
+						},
+					},
+				},
+			},
+			errCode:    codes.Code(openfgav1.ErrorCode_invalid_authorization_model),
+			errMessage: "condition 'this' is invalid: self and this are reserved keywords",
+		},
 		`condition_fails_undefined`: {
 			setMock: func(mockDatastore *mockstorage.MockOpenFGADatastore) {},
 			request: &openfgav1.WriteAuthorizationModelRequest{
