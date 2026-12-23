@@ -1473,6 +1473,28 @@ func (t *TypeSystem) validateTypeRestrictions(objectType string, relationName st
 }
 
 // validateConditions validates the conditions provided in the model.
+// ValidateConditionNames rejects condition names that are empty or reserved: `self`, `this`
+// and the inline expression symbol. It runs only when a model is written, not in
+// NewAndValidate, so that models stored before these names were rejected keep loading.
+func ValidateConditionNames(model *openfgav1.AuthorizationModel) error {
+	conditions := model.GetConditions()
+	for _, name := range slices.Sorted(maps.Keys(conditions)) {
+		c := conditions[name]
+		if c.GetName() == "" {
+			return fmt.Errorf("a condition name cannot be an empty string: %w", ErrInvalidModel)
+		}
+
+		if c.GetName() == "self" || c.GetName() == "this" {
+			return fmt.Errorf("condition '%s' is invalid: %w", c.GetName(), ErrReservedKeywords)
+		}
+
+		if condition.IsInlineExpression(c.GetName()) {
+			return fmt.Errorf("condition name '%s' is reserved for inline expressions: %w", c.GetName(), ErrInvalidModel)
+		}
+	}
+	return nil
+}
+
 func (t *TypeSystem) validateConditions() error {
 	for key, c := range t.conditions {
 		if key != c.Name {

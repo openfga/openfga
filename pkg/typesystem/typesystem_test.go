@@ -11,6 +11,7 @@ import (
 	"github.com/openfga/language/pkg/go/graph"
 	parser "github.com/openfga/language/pkg/go/transformer"
 
+	"github.com/openfga/openfga/internal/condition"
 	serverErrors "github.com/openfga/openfga/pkg/server/errors"
 	"github.com/openfga/openfga/pkg/testutils"
 	"github.com/openfga/openfga/pkg/tuple"
@@ -6344,5 +6345,64 @@ func BenchmarkNewAndValidate(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		_, err := NewAndValidate(context.Background(), model)
 		require.NoError(b, err)
+	}
+}
+
+func modelWithCondition(name string) *openfgav1.AuthorizationModel {
+	return &openfgav1.AuthorizationModel{
+		SchemaVersion: SchemaVersion1_1,
+		TypeDefinitions: []*openfgav1.TypeDefinition{
+			{
+				Type:      "user",
+				Relations: map[string]*openfgav1.Userset{},
+			},
+		},
+		Conditions: map[string]*openfgav1.Condition{
+			name: {
+				Name:       name,
+				Expression: "param1 == 'ok'",
+				Parameters: map[string]*openfgav1.ConditionParamTypeRef{
+					"param1": {
+						TypeName: openfgav1.ConditionParamTypeRef_TYPE_NAME_STRING,
+					},
+				},
+			},
+		},
+	}
+}
+
+func TestValidateConditionNames(t *testing.T) {
+	tests := []struct {
+		name          string
+		conditionName string
+		err           error
+	}{
+		{name: "empty", conditionName: "", err: ErrInvalidModel},
+		{name: "self", conditionName: "self", err: ErrReservedKeywords},
+		{name: "this", conditionName: "this", err: ErrReservedKeywords},
+		{name: "inline_expression", conditionName: condition.InlineExpressionName, err: ErrInvalidModel},
+		{name: "valid", conditionName: "condition1"},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := ValidateConditionNames(modelWithCondition(test.conditionName))
+			if test.err == nil {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, test.err)
+		})
+	}
+}
+
+// A model stored before reserved condition names were rejected must still load, since
+// NewAndValidate runs on every model read, not only on WriteAuthorizationModel.
+func TestNewAndValidateAcceptsStoredReservedConditionNames(t *testing.T) {
+	for _, name := range []string{"self", "this"} {
+		t.Run(name, func(t *testing.T) {
+			_, err := NewAndValidate(context.Background(), modelWithCondition(name))
+			require.NoError(t, err)
+		})
 	}
 }

@@ -86,6 +86,10 @@ func (w *WriteAuthorizationModelCommand) Execute(ctx context.Context, req *openf
 		return nil, serverErrors.InvalidAuthorizationModelInput(err)
 	}
 
+	if err := typesystem.ValidateConditionNames(model); err != nil {
+		return nil, serverErrors.InvalidAuthorizationModelInput(err)
+	}
+
 	err = w.backend.WriteAuthorizationModel(ctx, req.GetStoreId(), model)
 	if err != nil {
 		return nil, serverErrors.
