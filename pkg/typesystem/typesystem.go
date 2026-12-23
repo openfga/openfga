@@ -1378,12 +1378,18 @@ func (t *TypeSystem) isUsersetRewriteValid(objectType, relation string, rewrite 
 				return err
 			}
 		}
+		if len(r.Union.GetChild()) < 2 {
+			return fmt.Errorf("%w: '%s#%s' as union has less than 2 children", ErrInvalidRelation, objectType, relation)
+		}
 	case *openfgav1.Userset_Intersection:
 		for _, child := range r.Intersection.GetChild() {
 			err := t.isUsersetRewriteValid(objectType, relation, child)
 			if err != nil {
 				return err
 			}
+		}
+		if len(r.Intersection.GetChild()) < 2 {
+			return fmt.Errorf("%w: '%s#%s' as intersection has less than 2 children", ErrInvalidRelation, objectType, relation)
 		}
 	case *openfgav1.Userset_Difference:
 		err := t.isUsersetRewriteValid(objectType, relation, r.Difference.GetBase())
