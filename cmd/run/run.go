@@ -268,7 +268,7 @@ func NewRunCommand() *cobra.Command {
 
 	flags.String("trace-service-name", defaultConfig.Trace.ServiceName, "the service name included in sampled traces.")
 
-	flags.String("trace-resource-attributes", defaultConfig.Trace.ResourceAttributes, "key-value pairs to be used as resource attributes")
+	flags.String("trace-resource-attributes", defaultConfig.Trace.ResourceAttributes, "comma-separated key=value pairs to be used as resource attributes, e.g. 'deployment.environment=staging,team=infra'")
 
 	flags.Bool("metrics-enabled", defaultConfig.Metrics.Enabled, "enable/disable prometheus metrics on the '/metrics' endpoint")
 
@@ -490,6 +490,15 @@ func (s *ServerContext) telemetryConfig(config *serverconfig.Config) func(contex
 			),
 			telemetry.WithSampler(config.Trace.Sampler),
 			telemetry.WithSamplingRatio(config.Trace.SampleRatio),
+		}
+
+		// The tracer provider already reads OTEL_RESOURCE_ATTRIBUTES, and lets OTEL_SERVICE_NAME override it.
+		if config.Trace.ResourceAttributes != os.Getenv("OTEL_RESOURCE_ATTRIBUTES") {
+			resourceAttributes, err := telemetry.ParseResourceAttributes(config.Trace.ResourceAttributes)
+			if err != nil {
+				s.Logger.Warn("ignoring malformed trace resource attributes", zap.Error(err))
+			}
+			options = append(options, telemetry.WithResourceAttributes(resourceAttributes...))
 		}
 
 		if !config.Trace.OTLP.TLS.Enabled {

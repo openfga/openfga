@@ -32,6 +32,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/goleak"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -346,6 +348,70 @@ func TestBuildServiceWithTracingEnabled(t *testing.T) {
 	// at this point, all spans should have been forcefully exported
 
 	require.Equal(t, 1, otlpServer.GetExportCount())
+}
+
+func TestTraceResourceAttributes(t *testing.T) {
+	tests := []struct {
+		name               string
+		envAttributes      string
+		envServiceName     string
+		resourceAttributes string
+		expected           map[string]string
+	}{
+		{
+			name:               "added_to_the_defaults",
+			resourceAttributes: "deployment.environment=staging,team=infra",
+			expected:           map[string]string{"service.name": "openfga", "deployment.environment": "staging", "team": "infra"},
+		},
+		{
+			name:               "override_the_environment",
+			envAttributes:      "deployment.environment=production,region=eu",
+			resourceAttributes: "deployment.environment=staging",
+			expected:           map[string]string{"deployment.environment": "staging", "region": "eu"},
+		},
+		{
+			name:               "malformed_pairs_are_skipped",
+			resourceAttributes: "team,deployment.environment=staging",
+			expected:           map[string]string{"service.name": "openfga", "deployment.environment": "staging"},
+		},
+		{
+			name:               "env_service_name_wins_over_env_attributes",
+			envAttributes:      "service.name=from-attributes,region=eu",
+			envServiceName:     "from-service-name",
+			resourceAttributes: "service.name=from-attributes,region=eu",
+			expected:           map[string]string{"service.name": "from-service-name", "region": "eu"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("OTEL_RESOURCE_ATTRIBUTES", test.envAttributes)
+			t.Setenv("OTEL_SERVICE_NAME", test.envServiceName)
+
+			otlpServerPort, otlpServerPortReleaser := testutils.TCPRandomPort()
+			otlpServerPortReleaser()
+			otlpServer := mocks.NewMockTracingServer(t, otlpServerPort)
+
+			cfg := testutils.MustDefaultConfigWithRandomPorts()
+			cfg.Trace.Enabled = true
+			cfg.Trace.SampleRatio = 1
+			cfg.Trace.OTLP.Endpoint = fmt.Sprintf("localhost:%d", otlpServerPort)
+			cfg.Trace.ResourceAttributes = test.resourceAttributes
+
+			serverCtx := &ServerContext{Logger: logger.NewNoopLogger()}
+			closeTracerProvider := serverCtx.telemetryConfig(cfg)
+			t.Cleanup(func() { otel.SetTracerProvider(noop.NewTracerProvider()) })
+
+			_, span := otel.Tracer("test").Start(context.Background(), "test")
+			span.End()
+			require.NoError(t, closeTracerProvider(context.Background()))
+
+			attributes := otlpServer.GetResourceAttributes()
+			for key, value := range test.expected {
+				require.Equal(t, value, attributes[key], key)
+			}
+		})
+	}
 }
 
 func tryStreamingListObjects(t *testing.T, test authTest, httpAddr string, retryClient *retryablehttp.Client, validToken string) {

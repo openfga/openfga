@@ -15,17 +15,24 @@ import (
 
 type mockTracingServer struct {
 	otlpcollector.UnimplementedTraceServiceServer
-	exportCount int
-	serviceMu   sync.Mutex
-	server      *grpc.Server
+	exportCount        int
+	resourceAttributes map[string]string
+	serviceMu          sync.Mutex
+	server             *grpc.Server
 }
 
 var _ otlpcollector.TraceServiceServer = (*mockTracingServer)(nil)
 
-func (s *mockTracingServer) Export(context.Context, *otlpcollector.ExportTraceServiceRequest) (*otlpcollector.ExportTraceServiceResponse, error) {
+func (s *mockTracingServer) Export(_ context.Context, req *otlpcollector.ExportTraceServiceRequest) (*otlpcollector.ExportTraceServiceResponse, error) {
 	s.serviceMu.Lock()
 	defer s.serviceMu.Unlock()
 	s.exportCount++
+	for _, resourceSpans := range req.GetResourceSpans() {
+		s.resourceAttributes = make(map[string]string)
+		for _, attr := range resourceSpans.GetResource().GetAttributes() {
+			s.resourceAttributes[attr.GetKey()] = attr.GetValue().GetStringValue()
+		}
+	}
 	return &otlpcollector.ExportTraceServiceResponse{}, nil
 }
 
@@ -51,4 +58,11 @@ func (s *mockTracingServer) GetExportCount() int {
 	s.serviceMu.Lock()
 	defer s.serviceMu.Unlock()
 	return s.exportCount
+}
+
+// GetResourceAttributes returns the resource attributes of the last exported spans.
+func (s *mockTracingServer) GetResourceAttributes() map[string]string {
+	s.serviceMu.Lock()
+	defer s.serviceMu.Unlock()
+	return s.resourceAttributes
 }

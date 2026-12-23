@@ -547,7 +547,7 @@
                     "x-env-variable": ["OPENFGA_TRACE_SERVICE_NAME", "OTEL_SERVICE_NAME"]
                 },
                 "resourceAttributes": {
-                    "description": "Key-value pairs to be used as resource attributes",
+                    "description": "Comma-separated key=value pairs to be used as resource attributes, e.g. 'deployment.environment=staging,team=infra'",
                     "type": "string",
                     "default": "",
                     "x-env-variable": "OTEL_RESOURCE_ATTRIBUTES"

@@ -1,8 +1,11 @@
 package telemetry
 
 import (
+	"slices"
 	"strings"
 	"testing"
+
+	"go.opentelemetry.io/otel/attribute"
 )
 
 func TestResolveOTLPSecurity(t *testing.T) {
@@ -143,6 +146,77 @@ func TestParseOTLPEndpoint(t *testing.T) {
 			}
 			if secure != tt.expectedSecure {
 				t.Errorf("ParseOTLPEndpoint(%q) secure = %v, want %v", tt.input, secure, tt.expectedSecure)
+			}
+		})
+	}
+}
+
+func TestParseResourceAttributes(t *testing.T) {
+	tests := []struct {
+		name          string
+		input         string
+		expected      []attribute.KeyValue
+		expectedError string
+	}{
+		{
+			name:  "empty_string",
+			input: "",
+		},
+		{
+			name:     "multiple_pairs",
+			input:    "deployment.environment=staging,team=infra",
+			expected: []attribute.KeyValue{attribute.String("deployment.environment", "staging"), attribute.String("team", "infra")},
+		},
+		{
+			name:     "surrounding_spaces_and_trailing_comma",
+			input:    " deployment.environment = staging , team = infra, ",
+			expected: []attribute.KeyValue{attribute.String("deployment.environment", "staging"), attribute.String("team", "infra")},
+		},
+		{
+			name:     "value_containing_equals_sign",
+			input:    "query=a=b",
+			expected: []attribute.KeyValue{attribute.String("query", "a=b")},
+		},
+		{
+			name:     "empty_value",
+			input:    "team=",
+			expected: []attribute.KeyValue{attribute.String("team", "")},
+		},
+		{
+			name:     "percent_encoded_value",
+			input:    "team=infra%2Cplatform",
+			expected: []attribute.KeyValue{attribute.String("team", "infra,platform")},
+		},
+		{
+			name:     "invalid_percent_encoding_is_kept",
+			input:    "discount=50%",
+			expected: []attribute.KeyValue{attribute.String("discount", "50%")},
+		},
+		{
+			name:          "missing_value",
+			input:         "team,deployment.environment=staging",
+			expected:      []attribute.KeyValue{attribute.String("deployment.environment", "staging")},
+			expectedError: `"team"`,
+		},
+		{
+			name:          "missing_key",
+			input:         "=infra,deployment.environment=staging",
+			expected:      []attribute.KeyValue{attribute.String("deployment.environment", "staging")},
+			expectedError: `"=infra"`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := ParseResourceAttributes(tt.input)
+			if !slices.Equal(got, tt.expected) {
+				t.Errorf("ParseResourceAttributes(%q) = %v, want %v", tt.input, got, tt.expected)
+			}
+			if tt.expectedError == "" && err != nil {
+				t.Errorf("ParseResourceAttributes(%q) returned an unexpected error: %v", tt.input, err)
+			}
+			if tt.expectedError != "" && (err == nil || !strings.Contains(err.Error(), tt.expectedError)) {
+				t.Errorf("ParseResourceAttributes(%q) error = %v, want it to contain %q", tt.input, err, tt.expectedError)
 			}
 		})
 	}
