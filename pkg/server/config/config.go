@@ -565,6 +565,14 @@ func (cfg *Config) VerifyServerSettings() error {
 		return errors.New("'planner.cleanupInterval' must be a non-negative time duration")
 	}
 
+	if cfg.Planner.EvictionThreshold > 0 && cfg.Planner.CleanupInterval == 0 {
+		return errors.New("'planner.cleanupInterval' must be set when 'planner.evictionThreshold' is set")
+	}
+
+	if cfg.Planner.CleanupInterval > 0 && cfg.Planner.EvictionThreshold == 0 {
+		return errors.New("'planner.evictionThreshold' must be set when 'planner.cleanupInterval' is set")
+	}
+
 	if cfg.MaxConditionEvaluationCost < 100 {
 		return errors.New("maxConditionsEvaluationCosts less than 100 can cause API compatibility problems with Conditions")
 	}

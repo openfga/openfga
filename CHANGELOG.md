@@ -16,7 +16,7 @@ Try to keep listed changes to a concise bulleted list of simple explanations of 
   - **Breaking change:** This only applies if you use openfga as a library. `server.WithChangelogHorizonOffset(int)` is now `server.WithChangelogHorizonOffsetDuration(time.Duration)`, `commands.WithReadChangeQueryHorizonOffset(int)` is now `commands.WithReadChangeQueryHorizonOffsetDuration(time.Duration)`, and `Config.ChangelogHorizonOffset` (`int`) is now `Config.ChangelogHorizonOffsetDuration` (`time.Duration`).
 
 ### Fixed
-- Negative `--planner-eviction-threshold` and `--planner-cleanup-interval` values are now rejected at startup instead of silently disabling planner key eviction.
+- Negative `--planner-eviction-threshold` and `--planner-cleanup-interval` values, and setting only one of the two, are now rejected at startup instead of silently disabling planner key eviction.
 - Fixed requests intermittently failing with `Request Cancelled` when `--shared-iterator-enabled` is set: if the request that started a shared datastore read was cancelled, concurrent requests sharing that read received its cancellation. They now fall back to reading directly. See `pkg/storage/storagewrappers/sharediterator`.
 - Fixed `--shared-iterator-limit` slots leaking when a shared datastore read fails: each failure permanently counted against the limit until restart, eventually causing every read to skip shared iterators. A request whose own deadline expires while waiting on a shared read now reports `Deadline Exceeded` instead of another request's cancellation.
 
