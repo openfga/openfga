@@ -268,7 +268,7 @@ func TestServerPanicIfValidationsFail(t *testing.T) {
 }
 
 func TestServerNotReadyDueToDatastoreRevision(t *testing.T) {
-	// skipping sqlite here because the lowest supported schema revision is 4
+	// skipping sqlite here because its first migration is already at the minimum supported revision
 	engines := []string{"postgres", "mysql"}
 
 	for _, engine := range engines {
@@ -287,6 +287,86 @@ func TestServerNotReadyDueToDatastoreRevision(t *testing.T) {
 			status, _ := ds.IsReady(context.Background())
 			require.Contains(t, status.Message, fmt.Sprintf("datastore requires migrations: at revision '%d', but requires '%d'.", targetVersion, build.MinimumSupportedDatastoreSchemaRevision))
 			require.False(t, status.IsReady)
+		})
+	}
+}
+
+func TestServerReadyAtMinimumDatastoreRevision(t *testing.T) {
+	engines := []string{"postgres", "mysql", "sqlite"}
+
+	for _, engine := range engines {
+		t.Run(engine, func(t *testing.T) {
+			ctx := context.Background()
+
+			_, ds, uri := util.MustBootstrapDatastore(t, engine)
+
+			migrateCommand := migrate.NewMigrateCommand()
+
+			migrateCommand.SetArgs([]string{"--datastore-engine", engine, "--datastore-uri", uri, "--version", strconv.Itoa(int(build.MinimumSupportedDatastoreSchemaRevision))})
+
+			err := migrateCommand.Execute()
+			require.NoError(t, err)
+
+			s := MustNewServerWithOpts(WithDatastore(ds))
+			t.Cleanup(s.Close)
+
+			ready, err := s.IsReady(ctx)
+			require.NoError(t, err)
+			require.True(t, ready)
+
+			// a server that reports ready must be able to serve requests
+			store, err := s.CreateStore(ctx, &openfgav1.CreateStoreRequest{Name: "openfga-test"})
+			require.NoError(t, err)
+			storeID := store.GetId()
+
+			model := parser.MustTransformDSLToProto(`
+				model
+					schema 1.1
+
+				type user
+
+				type document
+					relations
+						define viewer: [user]`)
+
+			_, err = s.WriteAuthorizationModel(ctx, &openfgav1.WriteAuthorizationModelRequest{
+				StoreId:         storeID,
+				SchemaVersion:   model.GetSchemaVersion(),
+				TypeDefinitions: model.GetTypeDefinitions(),
+			})
+			require.NoError(t, err)
+
+			tk := tuple.NewTupleKey("document:1", "viewer", "user:jon")
+
+			_, err = s.Write(ctx, &openfgav1.WriteRequest{
+				StoreId: storeID,
+				Writes:  &openfgav1.WriteRequestWrites{TupleKeys: []*openfgav1.TupleKey{tk}},
+			})
+			require.NoError(t, err)
+
+			checkResponse, err := s.Check(ctx, &openfgav1.CheckRequest{
+				StoreId:  storeID,
+				TupleKey: tuple.NewCheckRequestTupleKey(tk.GetObject(), tk.GetRelation(), tk.GetUser()),
+			})
+			require.NoError(t, err)
+			require.True(t, checkResponse.GetAllowed())
+
+			readResponse, err := s.Read(ctx, &openfgav1.ReadRequest{StoreId: storeID})
+			require.NoError(t, err)
+			require.Len(t, readResponse.GetTuples(), 1)
+
+			listObjectsResponse, err := s.ListObjects(ctx, &openfgav1.ListObjectsRequest{
+				StoreId:  storeID,
+				Type:     "document",
+				Relation: tk.GetRelation(),
+				User:     tk.GetUser(),
+			})
+			require.NoError(t, err)
+			require.Equal(t, []string{"document:1"}, listObjectsResponse.GetObjects())
+
+			readChangesResponse, err := s.ReadChanges(ctx, &openfgav1.ReadChangesRequest{StoreId: storeID})
+			require.NoError(t, err)
+			require.Len(t, readChangesResponse.GetChanges(), 1)
 		})
 	}
 }
