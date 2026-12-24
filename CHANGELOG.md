@@ -18,6 +18,7 @@ Try to keep listed changes to a concise bulleted list of simple explanations of 
 ### Fixed
 - Fixed requests intermittently failing with `Request Cancelled` when `--shared-iterator-enabled` is set: if the request that started a shared datastore read was cancelled, concurrent requests sharing that read received its cancellation. They now fall back to reading directly. See `pkg/storage/storagewrappers/sharediterator`.
 - Fixed `--shared-iterator-limit` slots leaking when a shared datastore read fails: each failure permanently counted against the limit until restart, eventually causing every read to skip shared iterators. A request whose own deadline expires while waiting on a shared read now reports `Deadline Exceeded` instead of another request's cancellation.
+- Postgres and MySQL: `/healthz` now reports `NOT_SERVING` when the datastore is at schema revision 4, instead of `SERVING` while Write, Check and other requests failed. The minimum supported revision is now 5; if you last migrated with v1.3.7 or earlier, run `openfga migrate`. [#3515](https://github.com/openfga/openfga/issues/3515)
 
 ### Security
 - Addressed [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051) by updating `golang.org/x/net` to v0.64.0 and `golang.org/x/term` to v0.48.0, and moved the build toolchain and Docker builder image to Go 1.27.5.
