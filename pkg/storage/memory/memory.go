@@ -877,20 +877,17 @@ func (s *MemoryBackend) ListStores(ctx context.Context, options storage.ListStor
 		return stores[i].GetId() < stores[j].GetId()
 	})
 
-	var err error
-	var from int
+	from := 0
 	if options.Pagination.From != "" {
-		from, err = strconv.Atoi(options.Pagination.From)
-		if err != nil {
-			return nil, "", err
-		}
+		from = sort.Search(len(stores), func(i int) bool {
+			return stores[i].GetId() >= options.Pagination.From
+		})
 	}
 	pageSize := storage.DefaultPageSize
 	if options.Pagination.PageSize > 0 {
 		pageSize = options.Pagination.PageSize
 	}
 
-	from = max(0, min(len(stores), from))
 	to := min(len(stores), from+pageSize)
 
 	res := stores[from:to]
@@ -900,7 +897,7 @@ func (s *MemoryBackend) ListStores(ctx context.Context, options storage.ListStor
 
 	continuationToken := ""
 	if to != len(stores) {
-		continuationToken = strconv.Itoa(to)
+		continuationToken = stores[to].GetId()
 	}
 
 	return res, continuationToken, nil
