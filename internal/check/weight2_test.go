@@ -2,6 +2,7 @@ package check
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -1086,4 +1087,52 @@ func TestWeight2ExecuteConcatOrderingBug(t *testing.T) {
 	require.NotNil(t, res)
 	// "group:2" exists in both left and right; the intersection must be non-empty.
 	require.True(t, res.GetAllowed(), "expected Allowed=true because group:2 exists in both channels")
+}
+
+type failingStringIterator struct {
+	err       error
+	nextCalls int
+	stopCalls int
+}
+
+func (f *failingStringIterator) Next(_ context.Context) (string, error) {
+	f.nextCalls++
+	if f.nextCalls > 5 {
+		return "", storage.ErrIteratorDone
+	}
+	return "", f.err
+}
+
+func (f *failingStringIterator) Head(_ context.Context) (string, error) {
+	return "", f.err
+}
+
+func (f *failingStringIterator) Stop() {
+	f.stopCalls++
+}
+
+func (f *failingStringIterator) IsOrdered() bool {
+	return true
+}
+
+func TestWeight2ExecuteStopsLeftIteratorOnError(t *testing.T) {
+	t.Cleanup(func() { goleak.VerifyNone(t) })
+
+	expectedErr := errors.New("left iterator failure")
+	leftIter := &failingStringIterator{err: expectedErr}
+	leftChan := make(chan *iterator.Msg, 1)
+	leftChan <- &iterator.Msg{Iter: leftIter}
+	close(leftChan)
+
+	rightIter := storage.WrapIterator(storage.UsersetKind, storage.NewStaticTupleKeyIterator([]*openfgav1.TupleKey{
+		{Object: "document:1", Relation: "viewer", User: "group:nonmatching#members"},
+	}))
+
+	w2 := &Weight2{}
+	res, err := w2.execute(context.Background(), leftChan, rightIter)
+	require.ErrorIs(t, err, expectedErr)
+	require.NotNil(t, res)
+	require.False(t, res.GetAllowed())
+	require.Equal(t, 1, leftIter.nextCalls, "expected Next not to be called again after Stop")
+	require.Equal(t, 1, leftIter.stopCalls, "expected Stop to be called once on error")
 }

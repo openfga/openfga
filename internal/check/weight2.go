@@ -127,7 +127,7 @@ func (s *Weight2) execute(ctx context.Context, leftChan chan *iterator.Msg, righ
 							break
 						}
 						lastErr = err
-						continue
+						break
 					}
 
 					// Check if this value exists in the right set first (early match)
