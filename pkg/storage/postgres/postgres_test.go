@@ -173,12 +173,14 @@ func TestReadStartingWithUserListIsNotACachedPreparedStatement(t *testing.T) {
 	tests := map[string]struct {
 		mode         pgx.QueryExecMode
 		users        []string
+		byteaOutput  string
 		wantPrepared int
 	}{
-		"list_of_users":                 {pgx.QueryExecModeCacheStatement, []string{"folder:1", "folder:2", "folder:3"}, 0},
-		"single_user_stays_prepared":    {pgx.QueryExecModeCacheStatement, []string{"folder:1"}, 1},
-		"simple_protocol_is_left_as_is": {pgx.QueryExecModeSimpleProtocol, []string{"folder:1", "folder:2", "folder:3"}, 0},
-		"describe_exec_is_left_as_is":   {pgx.QueryExecModeDescribeExec, []string{"folder:1", "folder:2", "folder:3"}, 0},
+		"list_of_users":                 {pgx.QueryExecModeCacheStatement, []string{"folder:1", "folder:2", "folder:3"}, "hex", 0},
+		"list_of_users_bytea_escape":    {pgx.QueryExecModeCacheStatement, []string{"folder:1", "folder:2", "folder:3"}, "escape", 0},
+		"single_user_stays_prepared":    {pgx.QueryExecModeCacheStatement, []string{"folder:1"}, "hex", 1},
+		"simple_protocol_is_left_as_is": {pgx.QueryExecModeSimpleProtocol, []string{"folder:1", "folder:2", "folder:3"}, "hex", 0},
+		"describe_exec_is_left_as_is":   {pgx.QueryExecModeDescribeExec, []string{"folder:1", "folder:2", "folder:3"}, "hex", 0},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -186,6 +188,7 @@ func TestReadStartingWithUserListIsNotACachedPreparedStatement(t *testing.T) {
 			poolCfg, err := parseConfig(uri, false, cfg)
 			require.NoError(t, err)
 			poolCfg.ConnConfig.DefaultQueryExecMode = test.mode
+			poolCfg.ConnConfig.RuntimeParams["bytea_output"] = test.byteaOutput
 			// One connection, so the reads and the check below use the same session.
 			poolCfg.MaxConns = 1
 			poolCfg.MinConns = 0
@@ -220,6 +223,8 @@ func TestReadStartingWithUserListIsNotACachedPreparedStatement(t *testing.T) {
 					UserFilter: filter,
 				}, storage.ReadStartingWithUserOptions{})
 				require.NoError(t, err)
+				// Also stop on a failed check, or closing the datastore waits for this connection.
+				defer iter.Stop()
 				for _, want := range writes {
 					got, err := iter.Next(ctx)
 					require.NoError(t, err)
