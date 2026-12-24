@@ -163,6 +163,83 @@ func TestWriteWithSimpleProtocol(t *testing.T) {
 	require.Equal(t, "document:2", tk.GetKey().GetObject())
 }
 
+// TestReadStartingWithUserListIsNotACachedPreparedStatement is a regression test for
+// https://github.com/openfga/openfga/issues/3506. Postgres can switch a cached prepared
+// statement to a generic plan after five executions, which is slow for a list of users.
+func TestReadStartingWithUserListIsNotACachedPreparedStatement(t *testing.T) {
+	testDatastore := storagefixtures.RunDatastoreTestContainer(t, "postgres")
+	uri := testDatastore.GetConnectionURI(true)
+
+	tests := map[string]struct {
+		mode         pgx.QueryExecMode
+		users        []string
+		wantPrepared int
+	}{
+		"list_of_users":                 {pgx.QueryExecModeCacheStatement, []string{"folder:1", "folder:2", "folder:3"}, 0},
+		"single_user_stays_prepared":    {pgx.QueryExecModeCacheStatement, []string{"folder:1"}, 1},
+		"simple_protocol_is_left_as_is": {pgx.QueryExecModeSimpleProtocol, []string{"folder:1", "folder:2", "folder:3"}, 0},
+		"describe_exec_is_left_as_is":   {pgx.QueryExecModeDescribeExec, []string{"folder:1", "folder:2", "folder:3"}, 0},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			cfg := sqlcommon.NewConfig()
+			poolCfg, err := parseConfig(uri, false, cfg)
+			require.NoError(t, err)
+			poolCfg.ConnConfig.DefaultQueryExecMode = test.mode
+			// One connection, so the reads and the check below use the same session.
+			poolCfg.MaxConns = 1
+			poolCfg.MinConns = 0
+
+			primaryDB, err := pgxpool.NewWithConfig(context.Background(), poolCfg)
+			require.NoError(t, err)
+			ds, err := NewWithDB(primaryDB, nil, cfg)
+			require.NoError(t, err)
+			defer ds.Close()
+
+			ctx := context.Background()
+			storeID := ulid.Make().String()
+			condition := &openfgav1.RelationshipCondition{
+				Name:    "cond",
+				Context: testutils.MustNewStruct(t, map[string]interface{}{"x": 10}),
+			}
+			var writes []*openfgav1.TupleKey
+			var filter []*openfgav1.ObjectRelation
+			for i, user := range test.users {
+				writes = append(writes, &openfgav1.TupleKey{
+					Object: fmt.Sprintf("doc:%d", i), Relation: "parent", User: user, Condition: condition,
+				})
+				filter = append(filter, &openfgav1.ObjectRelation{Object: user})
+			}
+			require.NoError(t, ds.Write(ctx, storeID, nil, writes))
+
+			// More than the five executions after which Postgres may choose a generic plan.
+			for range 7 {
+				iter, err := ds.ReadStartingWithUser(ctx, storeID, storage.ReadStartingWithUserFilter{
+					ObjectType: "doc",
+					Relation:   "parent",
+					UserFilter: filter,
+				}, storage.ReadStartingWithUserOptions{})
+				require.NoError(t, err)
+				for _, want := range writes {
+					got, err := iter.Next(ctx)
+					require.NoError(t, err)
+					require.True(t, proto.Equal(want, got.GetKey()), "got %v, want %v", got.GetKey(), want)
+				}
+				_, err = iter.Next(ctx)
+				require.ErrorIs(t, err, storage.ErrIteratorDone)
+				iter.Stop()
+			}
+
+			var prepared int
+			err = primaryDB.QueryRow(ctx,
+				`SELECT count(*) FROM pg_prepared_statements WHERE statement LIKE '%FROM tuple%ORDER BY object_id%' AND statement NOT LIKE '%pg_prepared_statements%'`,
+			).Scan(&prepared)
+			require.NoError(t, err)
+			require.Equal(t, test.wantPrepared, prepared)
+		})
+	}
+}
+
 func TestPostgresDatastoreStartup(t *testing.T) {
 	primaryDatastore := storagefixtures.RunDatastoreTestContainer(t, "postgres")
 	primaryURI := primaryDatastore.GetConnectionURI(true)
