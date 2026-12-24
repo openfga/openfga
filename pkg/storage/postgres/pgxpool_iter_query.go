@@ -42,9 +42,13 @@ var _ sqlcommon.Connection = (*pgxUnpreparedConnConnection)(nil)
 
 func (c *pgxUnpreparedConnConnection) Query(ctx context.Context, sql string, args ...any) (sqlcommon.Rows, error) {
 	cfg := (*pgxpool.Conn)(c.pgxConnConnection).Conn().Config()
-	if cfg.DefaultQueryExecMode == pgx.QueryExecModeCacheStatement && cfg.DescriptionCacheCapacity > 0 {
-		// Unlike QueryExecModeExec, this keeps binary results, which any bytea_output can be read from.
-		args = append([]any{pgx.QueryExecModeCacheDescribe}, args...)
+	if cfg.DefaultQueryExecMode == pgx.QueryExecModeCacheStatement {
+		// Unlike QueryExecModeExec, both modes keep binary results, which any bytea_output can be read from.
+		mode := pgx.QueryExecModeCacheDescribe
+		if cfg.DescriptionCacheCapacity <= 0 {
+			mode = pgx.QueryExecModeDescribeExec
+		}
+		args = append([]any{mode}, args...)
 	}
 	return c.pgxConnConnection.Query(ctx, sql, args...)
 }

@@ -174,13 +174,15 @@ func TestReadStartingWithUserListIsNotACachedPreparedStatement(t *testing.T) {
 		mode         pgx.QueryExecMode
 		users        []string
 		byteaOutput  string
+		noDescCache  bool
 		wantPrepared int
 	}{
-		"list_of_users":                 {pgx.QueryExecModeCacheStatement, []string{"folder:1", "folder:2", "folder:3"}, "hex", 0},
-		"list_of_users_bytea_escape":    {pgx.QueryExecModeCacheStatement, []string{"folder:1", "folder:2", "folder:3"}, "escape", 0},
-		"single_user_stays_prepared":    {pgx.QueryExecModeCacheStatement, []string{"folder:1"}, "hex", 1},
-		"simple_protocol_is_left_as_is": {pgx.QueryExecModeSimpleProtocol, []string{"folder:1", "folder:2", "folder:3"}, "hex", 0},
-		"describe_exec_is_left_as_is":   {pgx.QueryExecModeDescribeExec, []string{"folder:1", "folder:2", "folder:3"}, "hex", 0},
+		"list_of_users":                      {pgx.QueryExecModeCacheStatement, []string{"folder:1", "folder:2", "folder:3"}, "hex", false, 0},
+		"list_of_users_bytea_escape":         {pgx.QueryExecModeCacheStatement, []string{"folder:1", "folder:2", "folder:3"}, "escape", false, 0},
+		"list_of_users_no_description_cache": {pgx.QueryExecModeCacheStatement, []string{"folder:1", "folder:2", "folder:3"}, "escape", true, 0},
+		"single_user_stays_prepared":         {pgx.QueryExecModeCacheStatement, []string{"folder:1"}, "hex", false, 1},
+		"simple_protocol_is_left_as_is":      {pgx.QueryExecModeSimpleProtocol, []string{"folder:1", "folder:2", "folder:3"}, "hex", false, 0},
+		"describe_exec_is_left_as_is":        {pgx.QueryExecModeDescribeExec, []string{"folder:1", "folder:2", "folder:3"}, "hex", false, 0},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -189,6 +191,9 @@ func TestReadStartingWithUserListIsNotACachedPreparedStatement(t *testing.T) {
 			require.NoError(t, err)
 			poolCfg.ConnConfig.DefaultQueryExecMode = test.mode
 			poolCfg.ConnConfig.RuntimeParams["bytea_output"] = test.byteaOutput
+			if test.noDescCache {
+				poolCfg.ConnConfig.DescriptionCacheCapacity = 0
+			}
 			// One connection, so the reads and the check below use the same session.
 			poolCfg.MaxConns = 1
 			poolCfg.MinConns = 0
