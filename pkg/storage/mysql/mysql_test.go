@@ -383,6 +383,33 @@ func TestMySQLDatastore_ReadPageWithUserFiltering(t *testing.T) {
 	require.Empty(t, token2)
 }
 
+func TestDeleteStoreKeepsFirstDeletedAt(t *testing.T) {
+	testDatastore := storagefixtures.RunDatastoreTestContainer(t, "mysql")
+
+	uri := testDatastore.GetConnectionURI(true)
+	cfg := sqlcommon.NewConfig()
+	ds, err := New(uri, cfg)
+	require.NoError(t, err)
+	defer ds.Close()
+
+	ctx := context.Background()
+	storeID := ulid.Make().String()
+	_, err = ds.CreateStore(ctx, &openfgav1.Store{Id: storeID, Name: "acme"})
+	require.NoError(t, err)
+
+	firstDeletedAt := time.Date(2020, time.January, 1, 0, 0, 0, 0, time.UTC)
+	_, err = ds.primaryDB.ExecContext(ctx, "UPDATE store SET deleted_at = ? WHERE id = ?", firstDeletedAt, storeID)
+	require.NoError(t, err)
+
+	err = ds.DeleteStore(ctx, storeID)
+	require.NoError(t, err)
+
+	var deletedAt time.Time
+	err = ds.primaryDB.QueryRowContext(ctx, "SELECT deleted_at FROM store WHERE id = ?", storeID).Scan(&deletedAt)
+	require.NoError(t, err)
+	require.WithinDuration(t, firstDeletedAt, deletedAt, 0)
+}
+
 func TestReadAuthorizationModelUnmarshallError(t *testing.T) {
 	testDatastore := storagefixtures.RunDatastoreTestContainer(t, "mysql")
 

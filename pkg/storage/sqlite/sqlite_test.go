@@ -52,6 +52,33 @@ func TestSQLiteDatastoreAfterCloseIsNotReady(t *testing.T) {
 	require.False(t, status.IsReady)
 }
 
+func TestDeleteStoreKeepsFirstDeletedAt(t *testing.T) {
+	testDatastore := storagefixtures.RunDatastoreTestContainer(t, "sqlite")
+
+	uri := testDatastore.GetConnectionURI(true)
+	cfg := sqlcommon.NewConfig()
+	ds, err := New(uri, cfg)
+	require.NoError(t, err)
+	defer ds.Close()
+
+	ctx := context.Background()
+	storeID := ulid.Make().String()
+	_, err = ds.CreateStore(ctx, &openfgav1.Store{Id: storeID, Name: "acme"})
+	require.NoError(t, err)
+
+	firstDeletedAt := time.Date(2020, time.January, 1, 0, 0, 0, 0, time.UTC)
+	_, err = ds.db.ExecContext(ctx, "UPDATE store SET deleted_at = ? WHERE id = ?", firstDeletedAt, storeID)
+	require.NoError(t, err)
+
+	err = ds.DeleteStore(ctx, storeID)
+	require.NoError(t, err)
+
+	var deletedAt time.Time
+	err = ds.db.QueryRowContext(ctx, "SELECT deleted_at FROM store WHERE id = ?", storeID).Scan(&deletedAt)
+	require.NoError(t, err)
+	require.WithinDuration(t, firstDeletedAt, deletedAt, 0)
+}
+
 // TestReadEnsureNoOrder asserts that the read response is not ordered by ulid.
 func TestReadEnsureNoOrder(t *testing.T) {
 	tests := []struct {

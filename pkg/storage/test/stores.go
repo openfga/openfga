@@ -196,6 +196,16 @@ func StoreTest(t *testing.T, datastore storage.OpenFGADatastore) {
 		require.NoError(t, err)
 	})
 
+	t.Run("delete_store_if_already_deleted_succeeds", func(t *testing.T) {
+		// stores[1] was deleted by delete_store_succeeds.
+		store := stores[1]
+		err := datastore.DeleteStore(ctx, store.GetId())
+		require.NoError(t, err)
+
+		_, err = datastore.GetStore(ctx, store.GetId())
+		require.ErrorIs(t, err, storage.ErrNotFound)
+	})
+
 	t.Run("deleted_store_does_not_appear_in_list", func(t *testing.T) {
 		store := stores[2]
 		err := datastore.DeleteStore(ctx, store.GetId())

@@ -377,6 +377,7 @@ type StoresBackend interface {
 	CreateStore(ctx context.Context, store *openfgav1.Store) (*openfgav1.Store, error)
 
 	// DeleteStore must delete the store by either setting its DeletedAt field or removing the entry.
+	// It must return no error and change nothing if the store does not exist or is already deleted.
 	DeleteStore(ctx context.Context, id string) error
 
 	// GetStore must return ErrNotFound if the store is not found or its DeletedAt is set.
