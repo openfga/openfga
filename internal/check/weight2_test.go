@@ -1124,7 +1124,9 @@ func TestWeight2ExecuteStopsLeftIteratorOnError(t *testing.T) {
 	leftChan <- &iterator.Msg{Iter: leftIter}
 	close(leftChan)
 
-	rightIter := storage.WrapIterator(storage.UsersetKind, storage.NewStaticTupleKeyIterator(nil))
+	rightIter := storage.WrapIterator(storage.UsersetKind, storage.NewStaticTupleKeyIterator([]*openfgav1.TupleKey{
+		{Object: "document:1", Relation: "viewer", User: "group:nonmatching#members"},
+	}))
 
 	w2 := &Weight2{}
 	res, err := w2.execute(context.Background(), leftChan, rightIter)
