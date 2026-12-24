@@ -822,7 +822,15 @@ func (s *Datastore) ReadStartingWithUser(
 	if len(filter.Conditions) > 0 {
 		builder = builder.Where(sq.Eq{"COALESCE(condition_name, '')": filter.Conditions})
 	}
-	poolGetRows, err := sqlcommon.NewRowGetter((*pgxPoolConnector)(db), builder)
+
+	var connector sqlcommon.Connector = (*pgxPoolConnector)(db)
+	if len(targetUsersArg) > 1 {
+		// As a cached prepared statement, a list of users can get a generic plan that scans
+		// tuple_pkey, reading every tuple of the object type and relation in the store.
+		// See https://github.com/openfga/openfga/issues/3506.
+		connector = (*pgxUnpreparedPoolConnector)(db)
+	}
+	poolGetRows, err := sqlcommon.NewRowGetter(connector, builder)
 	if err != nil {
 		return nil, HandleSQLError(err)
 	}

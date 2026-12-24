@@ -32,6 +32,27 @@ func (c *pgxConnConnection) Close() error {
 	return nil
 }
 
+// pgxUnpreparedConnConnection runs queries without a cached prepared statement, so Postgres
+// plans each one with its actual values. Exec modes the operator chose are left as they are.
+type pgxUnpreparedConnConnection struct {
+	*pgxConnConnection
+}
+
+var _ sqlcommon.Connection = (*pgxUnpreparedConnConnection)(nil)
+
+func (c *pgxUnpreparedConnConnection) Query(ctx context.Context, sql string, args ...any) (sqlcommon.Rows, error) {
+	cfg := (*pgxpool.Conn)(c.pgxConnConnection).Conn().Config()
+	if cfg.DefaultQueryExecMode == pgx.QueryExecModeCacheStatement {
+		// Unlike QueryExecModeExec, both modes keep binary results, which any bytea_output can be read from.
+		mode := pgx.QueryExecModeCacheDescribe
+		if cfg.DescriptionCacheCapacity <= 0 {
+			mode = pgx.QueryExecModeDescribeExec
+		}
+		args = append([]any{mode}, args...)
+	}
+	return c.pgxConnConnection.Query(ctx, sql, args...)
+}
+
 type pgxTxConnection struct {
 	tx pgx.Tx
 }
@@ -62,6 +83,19 @@ func (c *pgxPoolConnector) Connect(ctx context.Context) (sqlcommon.Connection, e
 		return nil, err
 	}
 	return (*pgxConnConnection)(conn), nil
+}
+
+// pgxUnpreparedPoolConnector is a pgxPoolConnector whose queries run unprepared.
+type pgxUnpreparedPoolConnector pgxpool.Pool
+
+var _ sqlcommon.Connector = (*pgxUnpreparedPoolConnector)(nil)
+
+func (c *pgxUnpreparedPoolConnector) Connect(ctx context.Context) (sqlcommon.Connection, error) {
+	conn, err := (*pgxpool.Pool)(c).Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &pgxUnpreparedConnConnection{(*pgxConnConnection)(conn)}, nil
 }
 
 type pgxTxConnector struct {
