@@ -1175,7 +1175,10 @@ func (s *Datastore) DeleteStore(ctx context.Context, id string) error {
 	_, err := s.stbl.
 		Update("store").
 		Set("deleted_at", sq.Expr("datetime('subsec')")).
-		Where(sq.Eq{"id": id}).
+		Where(sq.Eq{
+			"id":         id,
+			"deleted_at": nil,
+		}).
 		ExecContext(ctx)
 	if err != nil {
 		return HandleSQLError(err)

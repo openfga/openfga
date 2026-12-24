@@ -1157,7 +1157,10 @@ func (s *Datastore) DeleteStore(ctx context.Context, id string) error {
 	stmt, args, err := sq.StatementBuilder.PlaceholderFormat(sq.Dollar).
 		Update("store").
 		Set("deleted_at", sq.Expr("NOW()")).
-		Where(sq.Eq{"id": id}).ToSql()
+		Where(sq.Eq{
+			"id":         id,
+			"deleted_at": nil,
+		}).ToSql()
 	if err != nil {
 		return HandleSQLError(err)
 	}

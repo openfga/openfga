@@ -2,7 +2,6 @@ package commands
 
 import (
 	"context"
-	"errors"
 
 	openfgav1 "github.com/openfga/api/proto/openfga/v1"
 
@@ -39,16 +38,8 @@ func NewDeleteStoreCommand(
 }
 
 func (s *DeleteStoreCommand) Execute(ctx context.Context, req *openfgav1.DeleteStoreRequest) (*openfgav1.DeleteStoreResponse, error) {
-	store, err := s.storesBackend.GetStore(ctx, req.GetStoreId())
-	if err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			return &openfgav1.DeleteStoreResponse{}, nil
-		}
-
-		return nil, serverErrors.HandleError("", err)
-	}
-
-	if err := s.storesBackend.DeleteStore(ctx, store.GetId()); err != nil {
+	// Don't look the store up first: GetStore may be served by a replica that doesn't have it yet.
+	if err := s.storesBackend.DeleteStore(ctx, req.GetStoreId()); err != nil {
 		return nil, serverErrors.HandleError("Error deleting store", err)
 	}
 	return &openfgav1.DeleteStoreResponse{}, nil
