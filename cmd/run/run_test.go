@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"math/big"
 	"net/http"
 	"os"
@@ -33,6 +34,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/sdk/resource"
 	"go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/goleak"
 	"google.golang.org/grpc/credentials"
@@ -351,65 +353,124 @@ func TestBuildServiceWithTracingEnabled(t *testing.T) {
 }
 
 func TestTraceResourceAttributes(t *testing.T) {
+	// The SDK computes the default resource once, from the env vars set at that time.
+	resource.Default()
+
 	tests := []struct {
-		name               string
-		envAttributes      string
-		envServiceName     string
-		resourceAttributes string
-		expected           map[string]string
+		name     string
+		env      map[string]string
+		config   string
+		args     []string
+		expected map[string]string
 	}{
 		{
-			name:               "added_to_the_defaults",
-			resourceAttributes: "deployment.environment=staging,team=infra",
-			expected:           map[string]string{"service.name": "openfga", "deployment.environment": "staging", "team": "infra"},
+			name:     "defaults",
+			expected: map[string]string{"service.name": "openfga"},
 		},
 		{
-			name:               "override_the_environment",
-			envAttributes:      "deployment.environment=production,region=eu",
-			resourceAttributes: "deployment.environment=staging",
-			expected:           map[string]string{"deployment.environment": "staging", "region": "eu"},
+			name:     "added_to_the_defaults",
+			args:     []string{"--trace-resource-attributes", "deployment.environment=staging,team=infra"},
+			expected: map[string]string{"service.name": "openfga", "deployment.environment": "staging", "team": "infra"},
 		},
 		{
-			name:               "malformed_pairs_are_skipped",
-			resourceAttributes: "team,deployment.environment=staging",
-			expected:           map[string]string{"service.name": "openfga", "deployment.environment": "staging"},
+			name:     "from_the_config_file",
+			config:   "trace:\n  resourceAttributes: team=infra\n  serviceName: from-file\n",
+			expected: map[string]string{"service.name": "from-file", "team": "infra"},
 		},
 		{
-			name:               "env_service_name_wins_over_env_attributes",
-			envAttributes:      "service.name=from-attributes,region=eu",
-			envServiceName:     "from-service-name",
-			resourceAttributes: "service.name=from-attributes,region=eu",
-			expected:           map[string]string{"service.name": "from-service-name", "region": "eu"},
+			name:     "from_the_openfga_env_var",
+			env:      map[string]string{"OPENFGA_TRACE_RESOURCE_ATTRIBUTES": "team=infra", "OTEL_RESOURCE_ATTRIBUTES": "team=other,region=eu"},
+			expected: map[string]string{"service.name": "openfga", "team": "infra", "region": "eu"},
+		},
+		{
+			name:     "override_the_environment",
+			env:      map[string]string{"OTEL_RESOURCE_ATTRIBUTES": "deployment.environment=production,region=eu"},
+			args:     []string{"--trace-resource-attributes", "deployment.environment=staging"},
+			expected: map[string]string{"service.name": "openfga", "deployment.environment": "staging", "region": "eu"},
+		},
+		{
+			name:     "malformed_pairs_are_skipped",
+			args:     []string{"--trace-resource-attributes", "team,deployment.environment=staging"},
+			expected: map[string]string{"service.name": "openfga", "deployment.environment": "staging"},
+		},
+		{
+			name:     "env_service_name_wins_over_env_attributes",
+			env:      map[string]string{"OTEL_RESOURCE_ATTRIBUTES": " service.name=from-attributes,region=eu", "OTEL_SERVICE_NAME": " from-service-name"},
+			expected: map[string]string{"service.name": "from-service-name", "region": "eu"},
+		},
+		{
+			name:     "env_attributes_win_over_the_default_service_name",
+			env:      map[string]string{"OTEL_RESOURCE_ATTRIBUTES": "service.name=from-attributes"},
+			expected: map[string]string{"service.name": "from-attributes"},
+		},
+		{
+			name:     "service_name_attribute_overrides_the_environment",
+			env:      map[string]string{"OTEL_SERVICE_NAME": "from-env"},
+			args:     []string{"--trace-resource-attributes", "service.name=from-attributes"},
+			expected: map[string]string{"service.name": "from-attributes"},
+		},
+		{
+			name:     "service_name_overrides_the_environment",
+			env:      map[string]string{"OTEL_RESOURCE_ATTRIBUTES": "service.name=from-attributes", "OTEL_SERVICE_NAME": "from-env"},
+			args:     []string{"--trace-service-name", "from-flag"},
+			expected: map[string]string{"service.name": "from-flag"},
+		},
+		{
+			name:     "default_service_name_as_a_flag_overrides_the_environment",
+			env:      map[string]string{"OTEL_SERVICE_NAME": "from-env"},
+			args:     []string{"--trace-service-name", "openfga"},
+			expected: map[string]string{"service.name": "openfga"},
+		},
+		{
+			name:     "service_name_wins_over_the_service_name_attribute",
+			args:     []string{"--trace-service-name", "from-flag", "--trace-resource-attributes", "service.name=from-attributes"},
+			expected: map[string]string{"service.name": "from-flag"},
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			t.Setenv("OTEL_RESOURCE_ATTRIBUTES", test.envAttributes)
-			t.Setenv("OTEL_SERVICE_NAME", test.envServiceName)
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			util.PrepareTempConfigFile(t, test.config)
+			for _, key := range []string{"OTEL_RESOURCE_ATTRIBUTES", "OTEL_SERVICE_NAME", "OPENFGA_TRACE_RESOURCE_ATTRIBUTES", "OPENFGA_TRACE_SERVICE_NAME"} {
+				t.Setenv(key, test.env[key])
+			}
 
 			otlpServerPort, otlpServerPortReleaser := testutils.TCPRandomPort()
 			otlpServerPortReleaser()
 			otlpServer := mocks.NewMockTracingServer(t, otlpServerPort)
 
-			cfg := testutils.MustDefaultConfigWithRandomPorts()
-			cfg.Trace.Enabled = true
-			cfg.Trace.SampleRatio = 1
-			cfg.Trace.OTLP.Endpoint = fmt.Sprintf("localhost:%d", otlpServerPort)
-			cfg.Trace.ResourceAttributes = test.resourceAttributes
+			runCmd := NewRunCommand()
+			runCmd.RunE = func(_ *cobra.Command, _ []string) error {
+				cfg, err := ReadConfig()
+				if err != nil {
+					return err
+				}
 
-			serverCtx := &ServerContext{Logger: logger.NewNoopLogger()}
-			closeTracerProvider := serverCtx.telemetryConfig(cfg)
-			t.Cleanup(func() { otel.SetTracerProvider(noop.NewTracerProvider()) })
+				serverCtx := &ServerContext{Logger: logger.NewNoopLogger()}
+				closeTracerProvider := serverCtx.telemetryConfig(cfg)
+				t.Cleanup(func() { otel.SetTracerProvider(noop.NewTracerProvider()) })
 
-			_, span := otel.Tracer("test").Start(context.Background(), "test")
-			span.End()
-			require.NoError(t, closeTracerProvider(context.Background()))
+				_, span := otel.Tracer("test").Start(context.Background(), "test")
+				span.End()
+				return closeTracerProvider(context.Background())
+			}
+			rootCmd := cmd.NewRootCommand()
+			rootCmd.AddCommand(runCmd)
+			rootCmd.SetArgs(append([]string{
+				"run",
+				"--trace-enabled",
+				"--trace-sample-ratio", "1",
+				"--trace-otlp-endpoint", fmt.Sprintf("localhost:%d", otlpServerPort),
+			}, test.args...))
+			require.NoError(t, rootCmd.Execute())
 
 			attributes := otlpServer.GetResourceAttributes()
-			for key, value := range test.expected {
-				require.Equal(t, value, attributes[key], key)
-			}
+			maps.DeleteFunc(attributes, func(key, _ string) bool {
+				return key == "service.version" || strings.HasPrefix(key, "telemetry.sdk.")
+			})
+			require.Equal(t, test.expected, attributes)
 		})
 	}
 }
