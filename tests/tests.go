@@ -105,7 +105,6 @@ func BuildClientInterfaceWithPlanner(t *testing.T, engine string, experimentals 
 	cfg.Datastore.Engine = engine
 	cfg.ListUsersDeadline = 0   // no deadline
 	cfg.ListObjectsDeadline = 0 // no deadline
-	cfg.SharedIterator.Enabled = true
 
 	cfg.CheckIteratorCache.Enabled = true
 	cfg.ListObjectsIteratorCache.Enabled = true
