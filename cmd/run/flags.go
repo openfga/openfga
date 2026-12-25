@@ -208,7 +208,7 @@ func bindRunFlagsFunc(flags *pflag.FlagSet) func(*cobra.Command, []string) {
 		util.MustBindEnv("trace.serviceName", "OPENFGA_TRACE_SERVICE_NAME", "OTEL_SERVICE_NAME")
 
 		util.MustBindPFlag("trace.resourceAttributes", flags.Lookup("trace-resource-attributes"))
-		util.MustBindEnv("trace.resourceAttributes", "OTEL_RESOURCE_ATTRIBUTES")
+		util.MustBindEnv("trace.resourceAttributes", "OPENFGA_TRACE_RESOURCE_ATTRIBUTES", "OTEL_RESOURCE_ATTRIBUTES")
 
 		util.MustBindPFlag("metrics.enabled", flags.Lookup("metrics-enabled"))
 		util.MustBindEnv("metrics.enabled", "OPENFGA_METRICS_ENABLED")

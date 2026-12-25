@@ -2,6 +2,7 @@
 package run
 
 import (
+	"cmp"
 	"container/list"
 	"context"
 	"crypto/tls"
@@ -40,6 +41,7 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	semconv "go.opentelemetry.io/otel/semconv/v1.12.0"
 	"go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/zap"
@@ -268,7 +270,7 @@ func NewRunCommand() *cobra.Command {
 
 	flags.String("trace-service-name", defaultConfig.Trace.ServiceName, "the service name included in sampled traces.")
 
-	flags.String("trace-resource-attributes", defaultConfig.Trace.ResourceAttributes, "key-value pairs to be used as resource attributes")
+	flags.String("trace-resource-attributes", defaultConfig.Trace.ResourceAttributes, "comma-separated key=value pairs to be used as resource attributes, e.g. 'deployment.environment=staging,team=infra'")
 
 	flags.Bool("metrics-enabled", defaultConfig.Metrics.Enabled, "enable/disable prometheus metrics on the '/metrics' endpoint")
 
@@ -470,6 +472,11 @@ func convertStringArrayToUintArray(stringArray []string) []uint {
 	return uintArray
 }
 
+// otelEnv returns an env var the way the OpenTelemetry SDK reads it.
+func otelEnv(key string) string {
+	return strings.TrimSpace(os.Getenv(key))
+}
+
 // telemetryConfig returns the function that must be called to shut down tracing.
 // The context provided to this function should be error-free, or shut down will be incomplete.
 func (s *ServerContext) telemetryConfig(config *serverconfig.Config) func(context.Context) error {
@@ -491,6 +498,23 @@ func (s *ServerContext) telemetryConfig(config *serverconfig.Config) func(contex
 			telemetry.WithSampler(config.Trace.Sampler),
 			telemetry.WithSamplingRatio(config.Trace.SampleRatio),
 		}
+
+		// The tracer provider already reads OTEL_RESOURCE_ATTRIBUTES and OTEL_SERVICE_NAME. Only
+		// values that come from somewhere else are passed on, to take precedence over both.
+		var resourceAttributes []attribute.KeyValue
+		if attributes := strings.TrimSpace(config.Trace.ResourceAttributes); attributes != otelEnv("OTEL_RESOURCE_ATTRIBUTES") {
+			var err error
+			resourceAttributes, err = telemetry.ParseResourceAttributes(attributes)
+			if err != nil {
+				s.Logger.Warn("ignoring malformed trace resource attributes", zap.Error(err))
+			}
+		}
+		inheritedName := cmp.Or(otelEnv("OTEL_SERVICE_NAME"), serverconfig.DefaultConfig().Trace.ServiceName)
+		if name := strings.TrimSpace(config.Trace.ServiceName); name != "" && name != inheritedName {
+			// As with the env vars, the service name wins over a service.name attribute.
+			resourceAttributes = append(resourceAttributes, semconv.ServiceNameKey.String(name))
+		}
+		options = append(options, telemetry.WithResourceAttributes(resourceAttributes...))
 
 		if !config.Trace.OTLP.TLS.Enabled {
 			options = append(options, telemetry.WithOTLPInsecure())

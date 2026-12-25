@@ -52,13 +52,55 @@ func WithAttributes(attrs ...attribute.KeyValue) TracerOption {
 	}
 }
 
+// WithResourceAttributes sets resource attributes that take precedence over
+// both the ones set by [WithAttributes] and the ones read from the environment
+// (OTEL_RESOURCE_ATTRIBUTES and OTEL_SERVICE_NAME).
+func WithResourceAttributes(attrs ...attribute.KeyValue) TracerOption {
+	return func(d *customTracer) {
+		d.resourceAttributes = attrs
+	}
+}
+
 type customTracer struct {
-	endpoint   string
-	insecure   bool
-	attributes []attribute.KeyValue
+	endpoint           string
+	insecure           bool
+	attributes         []attribute.KeyValue
+	resourceAttributes []attribute.KeyValue
 
 	sampler       string
 	samplingRatio float64
+}
+
+// ParseResourceAttributes parses a comma-separated list of key=value pairs, the
+// format used by the OTEL_RESOURCE_ATTRIBUTES env var. As in the OpenTelemetry
+// SDK, values may be percent-encoded and are kept as is if they can't be decoded.
+//
+// Malformed pairs are skipped and reported in the returned error, which can be
+// non-nil even if some attributes were parsed.
+func ParseResourceAttributes(s string) ([]attribute.KeyValue, error) {
+	var attrs []attribute.KeyValue
+	var errs []error
+
+	for _, pair := range strings.Split(s, ",") {
+		if strings.TrimSpace(pair) == "" {
+			continue
+		}
+
+		key, value, found := strings.Cut(pair, "=")
+		key = strings.TrimSpace(key)
+		if !found || key == "" {
+			errs = append(errs, fmt.Errorf("invalid resource attribute %q, expected key=value", pair))
+			continue
+		}
+
+		value = strings.TrimSpace(value)
+		if decoded, err := url.PathUnescape(value); err == nil {
+			value = decoded
+		}
+		attrs = append(attrs, attribute.String(key, value))
+	}
+
+	return attrs, errors.Join(errs...)
 }
 
 // ParseOTLPEndpoint strips the scheme from an endpoint string that may contain
@@ -145,6 +187,11 @@ func MustNewTracerProvider(opts ...TracerOption) *sdktrace.TracerProvider {
 
 	res, err := resource.Merge(baseRes, resource.Environment())
 
+	if err != nil {
+		panic(err)
+	}
+
+	res, err = resource.Merge(res, resource.NewSchemaless(tracer.resourceAttributes...))
 	if err != nil {
 		panic(err)
 	}
