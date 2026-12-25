@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -10,8 +11,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/IBM/pgxpoolprometheus"
@@ -112,7 +115,15 @@ func parseConfig(uri string, override bool, cfg *sqlcommon.Config) (*pgxpool.Con
 		c.PingTimeout = cfg.PingTimeout
 	}
 
-	c.BeforeConnect = createBeforeConnect(cfg.Logger, &FSPassfileProvider{cfg.Logger, os.UserHomeDir, FileOpener})
+	readPassfile := createBeforeConnect(cfg.Logger, &FSPassfileProvider{cfg.Logger, os.UserHomeDir, FileOpener})
+	c.BeforeConnect = readPassfile
+	if usesRootCAs(c.ConnConfig) {
+		reloadRootCAs := createRootCAReloader(cfg.Logger, uri, c.ConnConfig)
+		c.BeforeConnect = func(ctx context.Context, config *pgx.ConnConfig) error {
+			reloadRootCAs(config)
+			return readPassfile(ctx, config)
+		}
+	}
 	return c, nil
 }
 
@@ -208,6 +219,78 @@ func createBeforeConnect(logger logger.Logger, provider PassfileProvider) func(c
 			config.Password = password
 		}
 		return nil
+	}
+}
+
+// hostTLSConfigs returns the TLS config of every host that config may connect to, in order. An entry is nil if TLS is off.
+func hostTLSConfigs(config *pgx.ConnConfig) []*tls.Config {
+	configs := []*tls.Config{config.TLSConfig}
+	for _, fallback := range config.Fallbacks {
+		configs = append(configs, fallback.TLSConfig)
+	}
+	return configs
+}
+
+// usesRootCAs reports whether config has root CAs of its own (sslrootcert) for any of its hosts.
+func usesRootCAs(config *pgx.ConnConfig) bool {
+	return slices.ContainsFunc(hostTLSConfigs(config), func(c *tls.Config) bool {
+		return c != nil && c.RootCAs != nil
+	})
+}
+
+// verifiesLike reports whether a and b verify the server in the same way, ignoring which root CAs they trust.
+func verifiesLike(a, b *tls.Config) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return (a.RootCAs == nil) == (b.RootCAs == nil) &&
+		(a.VerifyPeerCertificate == nil) == (b.VerifyPeerCertificate == nil) &&
+		a.InsecureSkipVerify == b.InsecureSkipVerify
+}
+
+// createRootCAReloader returns a function that makes a new connection trust the current content of
+// the sslrootcert file, which pgx reads only when it parses the URI. If the file can't be used, the
+// connection trusts the CAs that were last loaded successfully, starting with those in initial.
+func createRootCAReloader(logger logger.Logger, uri string, initial *pgx.ConnConfig) func(config *pgx.ConnConfig) {
+	var mu sync.Mutex
+	lastGood := hostTLSConfigs(initial)
+
+	load := func() ([]*tls.Config, error) {
+		config, err := pgx.ParseConfig(uri)
+		if err != nil {
+			return nil, err
+		}
+		current := hostTLSConfigs(config)
+		// Settings can also come from outside the URI, such as a service file. Only the CAs may
+		// change here: without this check, losing sslrootcert could turn off verification.
+		if !slices.EqualFunc(current, lastGood, verifiesLike) {
+			return nil, errors.New("TLS settings other than the root CAs have changed")
+		}
+		return current, nil
+	}
+
+	return func(config *pgx.ConnConfig) {
+		// Load under the lock, so that a slow read can't replace the result of a later one.
+		mu.Lock()
+		defer mu.Unlock()
+
+		if current, err := load(); err != nil {
+			logger.Warn("failed to reload the postgres root CAs, using the last ones loaded", zap.Error(err))
+		} else {
+			lastGood = current
+		}
+
+		for i, tlsConfig := range hostTLSConfigs(config) {
+			if tlsConfig == nil {
+				continue
+			}
+			// Change the config in place: pgx finds the loader for sslcert and sslkey by its address,
+			// so replacing the config would stop client certificates from being sent.
+			tlsConfig.RootCAs = lastGood[i].RootCAs
+			tlsConfig.ClientCAs = lastGood[i].ClientCAs
+			// With sslmode=verify-ca, pgx verifies the server in this callback, which has its own reference to the CAs.
+			tlsConfig.VerifyPeerCertificate = lastGood[i].VerifyPeerCertificate
+		}
 	}
 }
 
