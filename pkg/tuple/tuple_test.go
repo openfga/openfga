@@ -914,6 +914,105 @@ func TestIsSelfDefining(t *testing.T) {
 	}
 }
 
+func TestConditionContextsEqual(t *testing.T) {
+	testCases := map[string]struct {
+		a, b *structpb.Struct
+		want bool
+	}{
+		`both_nil`: {
+			want: true,
+		},
+		`nil_and_empty`: {
+			a:    nil,
+			b:    &structpb.Struct{},
+			want: true,
+		},
+		`both_empty`: {
+			a:    &structpb.Struct{},
+			b:    &structpb.Struct{},
+			want: true,
+		},
+		`empty_and_non_empty`: {
+			a:    &structpb.Struct{},
+			b:    MustNewStruct(map[string]any{"param1": "ok"}),
+			want: false,
+		},
+		`nil_and_non_empty`: {
+			a:    nil,
+			b:    MustNewStruct(map[string]any{"param1": "ok"}),
+			want: false,
+		},
+		`equal_non_empty`: {
+			a:    MustNewStruct(map[string]any{"param1": "ok"}),
+			b:    MustNewStruct(map[string]any{"param1": "ok"}),
+			want: true,
+		},
+		`different_non_empty`: {
+			a:    MustNewStruct(map[string]any{"param1": "ok"}),
+			b:    MustNewStruct(map[string]any{"param1": "bad"}),
+			want: false,
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, tc.want, ConditionContextsEqual(tc.a, tc.b))
+		})
+	}
+}
+
+func TestRelationshipConditionsEqual(t *testing.T) {
+	testCases := map[string]struct {
+		a, b *openfgav1.RelationshipCondition
+		want bool
+	}{
+		`both_nil`: {
+			want: true,
+		},
+		`nil_and_conditioned`: {
+			a:    nil,
+			b:    &openfgav1.RelationshipCondition{Name: "condition1"},
+			want: false,
+		},
+		`same_name_without_context`: {
+			a:    &openfgav1.RelationshipCondition{Name: "condition1"},
+			b:    &openfgav1.RelationshipCondition{Name: "condition1"},
+			want: true,
+		},
+		`same_name_nil_and_empty_context`: {
+			a:    &openfgav1.RelationshipCondition{Name: "condition1"},
+			b:    &openfgav1.RelationshipCondition{Name: "condition1", Context: &structpb.Struct{}},
+			want: true,
+		},
+		`same_name_nil_and_non_empty_context`: {
+			a:    &openfgav1.RelationshipCondition{Name: "condition1"},
+			b:    &openfgav1.RelationshipCondition{Name: "condition1", Context: MustNewStruct(map[string]any{"param1": "ok"})},
+			want: false,
+		},
+		`same_name_equal_context`: {
+			a:    &openfgav1.RelationshipCondition{Name: "condition1", Context: MustNewStruct(map[string]any{"param1": "ok"})},
+			b:    &openfgav1.RelationshipCondition{Name: "condition1", Context: MustNewStruct(map[string]any{"param1": "ok"})},
+			want: true,
+		},
+		`same_name_different_context`: {
+			a:    &openfgav1.RelationshipCondition{Name: "condition1", Context: MustNewStruct(map[string]any{"param1": "ok"})},
+			b:    &openfgav1.RelationshipCondition{Name: "condition1", Context: MustNewStruct(map[string]any{"param1": "bad"})},
+			want: false,
+		},
+		`different_name_same_context`: {
+			a:    &openfgav1.RelationshipCondition{Name: "condition1", Context: MustNewStruct(map[string]any{"param1": "ok"})},
+			b:    &openfgav1.RelationshipCondition{Name: "condition2", Context: MustNewStruct(map[string]any{"param1": "ok"})},
+			want: false,
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, tc.want, RelationshipConditionsEqual(tc.a, tc.b))
+		})
+	}
+}
+
 func TestUsersetMatchesTypeAndRelation(t *testing.T) {
 	testCases := map[string]struct {
 		inputs  [][]string // userset, relation, type

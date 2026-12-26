@@ -526,8 +526,8 @@ func (s *Datastore) write(
 			switch opts.OnDuplicateInsert {
 			case storage.OnDuplicateInsertIgnore:
 				// If the tuple exists and the condition is the same, we can ignore it.
-				// We need to use its serialized text instead of reflect.DeepEqual to avoid comparing internal values.
-				if proto.Equal(existingTuple.GetKey().GetCondition(), tk.GetCondition()) {
+				// Conditions are compared semantically; a nil context is equivalent to an empty context.
+				if tupleUtils.RelationshipConditionsEqual(existingTuple.GetKey().GetCondition(), tk.GetCondition()) {
 					continue
 				}
 				// If tuple conditions are different, we throw an error.

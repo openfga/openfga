@@ -7,6 +7,7 @@ import (
 	"unicode"
 	"unsafe"
 
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 
 	openfgav1 "github.com/openfga/api/proto/openfga/v1"
@@ -198,6 +199,26 @@ func NewRelationshipCondition(name string, context *structpb.Struct) *openfgav1.
 		Name:    name,
 		Context: context,
 	}
+}
+
+// ConditionContextsEqual returns true if the two condition contexts are equal.
+// A nil context and an empty context are considered equal.
+func ConditionContextsEqual(a, b *structpb.Struct) bool {
+	if len(a.GetFields()) == 0 || len(b.GetFields()) == 0 {
+		return len(a.GetFields()) == 0 && len(b.GetFields()) == 0
+	}
+
+	return proto.Equal(a, b)
+}
+
+// RelationshipConditionsEqual returns true if the two relationship conditions are equal.
+// A nil context and an empty context are considered equal.
+func RelationshipConditionsEqual(a, b *openfgav1.RelationshipCondition) bool {
+	if a.GetName() != b.GetName() {
+		return false
+	}
+
+	return ConditionContextsEqual(a.GetContext(), b.GetContext())
 }
 
 func NewAssertionTupleKey(object, relation, user string) *openfgav1.AssertionTupleKey {

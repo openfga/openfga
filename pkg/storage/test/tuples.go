@@ -998,7 +998,169 @@ func TupleWritingAndReadingTest(t *testing.T, datastore storage.OpenFGADatastore
 		}
 	})
 
-	t.Run("fail_when_ignore_insert_duplicate_cond_delta", func(t *testing.T) {
+	t.Run("inserting_a_tuple_twice_ignore_duplicate_with_cond_without_or_empty_context", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			firstWrite *openfgav1.TupleKey
+			retries    []*openfgav1.TupleKey
+		}{
+			{
+				name: "written_without_context",
+				firstWrite: &openfgav1.TupleKey{
+					Object:   "doc:readme",
+					Relation: "owner",
+					User:     "10",
+					Condition: &openfgav1.RelationshipCondition{
+						Name: "condition1",
+					},
+				},
+				retries: []*openfgav1.TupleKey{
+					{
+						Object:   "doc:readme",
+						Relation: "owner",
+						User:     "10",
+						Condition: &openfgav1.RelationshipCondition{
+							Name: "condition1",
+						},
+					},
+					{
+						Object:   "doc:readme",
+						Relation: "owner",
+						User:     "10",
+						Condition: &openfgav1.RelationshipCondition{
+							Name:    "condition1",
+							Context: &structpb.Struct{},
+						},
+					},
+				},
+			},
+			{
+				name: "written_with_empty_context",
+				firstWrite: &openfgav1.TupleKey{
+					Object:   "doc:readme",
+					Relation: "owner",
+					User:     "10",
+					Condition: &openfgav1.RelationshipCondition{
+						Name:    "condition1",
+						Context: &structpb.Struct{},
+					},
+				},
+				retries: []*openfgav1.TupleKey{
+					{
+						Object:   "doc:readme",
+						Relation: "owner",
+						User:     "10",
+						Condition: &openfgav1.RelationshipCondition{
+							Name: "condition1",
+						},
+					},
+					{
+						Object:   "doc:readme",
+						Relation: "owner",
+						User:     "10",
+						Condition: &openfgav1.RelationshipCondition{
+							Name:    "condition1",
+							Context: &structpb.Struct{},
+						},
+					},
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				storeID := ulid.Make().String()
+
+				require.NoError(t, datastore.Write(ctx, storeID, nil, []*openfgav1.TupleKey{tc.firstWrite}))
+
+				for _, retry := range tc.retries {
+					err := datastore.Write(ctx, storeID, nil, []*openfgav1.TupleKey{retry},
+						storage.WithOnDuplicateInsert(storage.OnDuplicateInsertIgnore))
+					require.NoError(t, err)
+				}
+
+				// Changes record the condition context normalized to an empty context.
+				expectedWrite := tuple.NewTupleKeyWithCondition(
+					tc.firstWrite.GetObject(),
+					tc.firstWrite.GetRelation(),
+					tc.firstWrite.GetUser(),
+					tc.firstWrite.GetCondition().GetName(),
+					nil,
+				)
+				expectedChanges := []*openfgav1.TupleChange{
+					{
+						TupleKey:  expectedWrite,
+						Operation: openfgav1.TupleOperation_TUPLE_OPERATION_WRITE,
+					},
+				}
+				readChangesOpts := storage.ReadChangesOptions{
+					Pagination: storage.NewPaginationOptions(storage.DefaultPageSize, ""),
+				}
+				changes, _, err := datastore.ReadChanges(ctx, storeID, storage.ReadChangesFilter{}, readChangesOpts)
+				require.NoError(t, err)
+				if diff := cmp.Diff(expectedChanges, changes, cmpIgnoreTimestamp...); diff != "" {
+					t.Fatalf("mismatch (-want +got):\n%s", diff)
+				}
+			})
+		}
+	})
+
+	t.Run("ignore_duplicate_conditioned_tuple_also_writes_new_tuples", func(t *testing.T) {
+		storeID := ulid.Make().String()
+		existing := &openfgav1.TupleKey{
+			Object:   "doc:readme",
+			Relation: "owner",
+			User:     "10",
+			Condition: &openfgav1.RelationshipCondition{
+				Name: "condition1",
+			},
+		}
+		newTuple := &openfgav1.TupleKey{
+			Object:   "doc:other",
+			Relation: "owner",
+			User:     "10",
+			Condition: &openfgav1.RelationshipCondition{
+				Name: "condition1",
+			},
+		}
+
+		require.NoError(t, datastore.Write(ctx, storeID, nil, []*openfgav1.TupleKey{existing}))
+		require.NoError(t, datastore.Write(ctx, storeID, nil, []*openfgav1.TupleKey{existing, newTuple},
+			storage.WithOnDuplicateInsert(storage.OnDuplicateInsertIgnore)))
+
+		// Reads normalize a nil context to an empty context.
+		expectedExisting := tuple.NewTupleKeyWithCondition(existing.GetObject(), existing.GetRelation(), existing.GetUser(), existing.GetCondition().GetName(), nil)
+		expectedNewTuple := tuple.NewTupleKeyWithCondition(newTuple.GetObject(), newTuple.GetRelation(), newTuple.GetUser(), newTuple.GetCondition().GetName(), nil)
+
+		tp, err := datastore.ReadUserTuple(ctx, storeID, storage.ReadUserTupleFilter{
+			Object:   newTuple.GetObject(),
+			Relation: newTuple.GetRelation(),
+			User:     newTuple.GetUser(),
+		}, storage.ReadUserTupleOptions{})
+		require.NoError(t, err)
+		if diff := cmp.Diff(expectedNewTuple, tp.GetKey(), cmpOpts...); diff != "" {
+			t.Fatalf("mismatch (-want +got):\n%s", diff)
+		}
+
+		expectedChanges := []*openfgav1.TupleChange{
+			{
+				TupleKey:  expectedExisting,
+				Operation: openfgav1.TupleOperation_TUPLE_OPERATION_WRITE,
+			},
+			{
+				TupleKey:  expectedNewTuple,
+				Operation: openfgav1.TupleOperation_TUPLE_OPERATION_WRITE,
+			},
+		}
+		readChangesOpts := storage.ReadChangesOptions{
+			Pagination: storage.NewPaginationOptions(storage.DefaultPageSize, ""),
+		}
+		changes, _, err := datastore.ReadChanges(ctx, storeID, storage.ReadChangesFilter{}, readChangesOpts)
+		require.NoError(t, err)
+		if diff := cmp.Diff(expectedChanges, changes, cmpIgnoreTimestamp...); diff != "" {
+			t.Fatalf("mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("fail_when_ignore_insert_duplicate_context_delta", func(t *testing.T) {
 		storeID := ulid.Make().String()
 		tk1 := &openfgav1.TupleKey{Object: "doc:readme", Relation: "owner", User: "10", Condition: &openfgav1.RelationshipCondition{
 			Name:    "condition1",
