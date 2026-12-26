@@ -126,7 +126,7 @@ func TestWriteWithSimpleProtocol(t *testing.T) {
 
 	// Build the pool config the same way New() does, then override the query
 	// execution mode to SimpleProtocol to mimic PgBouncer transaction-pooling mode.
-	poolCfg, err := parseConfig(uri, false, cfg)
+	poolCfg, err := parseConfig(uri, false, cfg.Username, cfg.Password, cfg)
 	require.NoError(t, err)
 	poolCfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
 
@@ -358,7 +358,7 @@ func TestParseConfig(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			parsed, err := parseConfig(tt.uri, tt.override, &tt.cfg)
+			parsed, err := parseConfig(tt.uri, tt.override, tt.cfg.Username, tt.cfg.Password, &tt.cfg)
 			if tt.expectedErr {
 				require.Error(t, err)
 			} else {
@@ -375,10 +375,85 @@ func TestParseConfig(t *testing.T) {
 				require.Equal(t, tt.expected.MaxConnLifetime, parsed.MaxConnLifetime)
 				require.Equal(t, tt.expected.MaxConnLifetimeJitter, parsed.MaxConnLifetimeJitter)
 				require.Equal(t, tt.expected.MaxConnIdleTime, parsed.MaxConnIdleTime)
-				require.NotNil(t, parsed.BeforeConnect)
+				if tt.override && tt.cfg.Password != "" {
+					require.Nil(t, parsed.BeforeConnect)
+				} else {
+					require.NotNil(t, parsed.BeforeConnect)
+				}
 			}
 		})
 	}
+}
+
+func TestParseConfigSecondaryCredentials(t *testing.T) {
+	cfg := sqlcommon.Config{
+		Logger:            logger.NewNoopLogger(),
+		Username:          "primary_user",
+		Password:          "primary_passwd",
+		SecondaryUsername: "secondary_user",
+		SecondaryPassword: "secondary_passwd",
+	}
+
+	primaryParsed, err := parseConfig(
+		"postgres://localhost:5432/openfga",
+		cfg.Username != "" || cfg.Password != "",
+		cfg.Username,
+		cfg.Password,
+		&cfg,
+	)
+	require.NoError(t, err)
+	require.Equal(t, "primary_user", primaryParsed.ConnConfig.User)
+	require.Equal(t, "primary_passwd", primaryParsed.ConnConfig.Password)
+
+	secondaryParsed, err := parseConfig(
+		"postgres://embedded_user:embedded_passwd@localhost:5433/openfga",
+		cfg.SecondaryUsername != "" || cfg.SecondaryPassword != "",
+		cfg.SecondaryUsername,
+		cfg.SecondaryPassword,
+		&cfg,
+	)
+	require.NoError(t, err)
+	require.Equal(t, "secondary_user", secondaryParsed.ConnConfig.User)
+	require.Equal(t, "secondary_passwd", secondaryParsed.ConnConfig.Password)
+
+	secondaryPasswordOnlyCfg := sqlcommon.Config{
+		Logger:            logger.NewNoopLogger(),
+		Username:          "primary_user",
+		Password:          "primary_passwd",
+		SecondaryUsername: "",
+		SecondaryPassword: "secondary_only_passwd",
+	}
+	secondaryPwdOnlyParsed, err := parseConfig(
+		"postgres://replica_uri_user:old_passwd@localhost:5433/openfga",
+		secondaryPasswordOnlyCfg.SecondaryUsername != "" || secondaryPasswordOnlyCfg.SecondaryPassword != "",
+		secondaryPasswordOnlyCfg.SecondaryUsername,
+		secondaryPasswordOnlyCfg.SecondaryPassword,
+		&secondaryPasswordOnlyCfg,
+	)
+	require.NoError(t, err)
+	require.Equal(t, "replica_uri_user", secondaryPwdOnlyParsed.ConnConfig.User)
+	require.Equal(t, "secondary_only_passwd", secondaryPwdOnlyParsed.ConnConfig.Password)
+	require.Nil(t, primaryParsed.BeforeConnect)
+	require.Nil(t, secondaryParsed.BeforeConnect)
+	require.Nil(t, secondaryPwdOnlyParsed.BeforeConnect)
+
+	secondaryUserOnlyCfg := sqlcommon.Config{
+		Logger:            logger.NewNoopLogger(),
+		Username:          "primary_user",
+		Password:          "primary_passwd",
+		SecondaryUsername: "secondary_user",
+		SecondaryPassword: "",
+	}
+	secondaryUserOnlyParsed, err := parseConfig(
+		"postgres://localhost:5433/openfga",
+		secondaryUserOnlyCfg.SecondaryUsername != "" || secondaryUserOnlyCfg.SecondaryPassword != "",
+		secondaryUserOnlyCfg.SecondaryUsername,
+		secondaryUserOnlyCfg.SecondaryPassword,
+		&secondaryUserOnlyCfg,
+	)
+	require.NoError(t, err)
+	require.Equal(t, "secondary_user", secondaryUserOnlyParsed.ConnConfig.User)
+	require.NotNil(t, secondaryUserOnlyParsed.BeforeConnect)
 }
 
 func TestBeforeConnectHook(t *testing.T) {

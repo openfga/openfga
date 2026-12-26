@@ -60,7 +60,7 @@ type Datastore struct {
 // Ensures that Datastore implements the OpenFGADatastore interface.
 var _ storage.OpenFGADatastore = (*Datastore)(nil)
 
-func parseConfig(uri string, override bool, cfg *sqlcommon.Config) (*pgxpool.Config, error) {
+func parseConfig(uri string, override bool, username, password string, cfg *sqlcommon.Config) (*pgxpool.Config, error) {
 	c, err := pgxpool.ParseConfig(uri)
 	if err != nil {
 		return nil, fmt.Errorf("pgxpool parse postgres connection uri: %w", err)
@@ -72,18 +72,18 @@ func parseConfig(uri string, override bool, cfg *sqlcommon.Config) (*pgxpool.Con
 			return nil, fmt.Errorf("url parse postgres connection uri: %w", err)
 		}
 
-		if cfg.Username != "" {
-			c.ConnConfig.User = cfg.Username
+		if username != "" {
+			c.ConnConfig.User = username
 		} else if parsed.User != nil {
 			c.ConnConfig.User = parsed.User.Username()
 		}
 
 		switch {
-		case cfg.Password != "":
-			c.ConnConfig.Password = cfg.Password
+		case password != "":
+			c.ConnConfig.Password = password
 		case parsed.User != nil:
-			if password, ok := parsed.User.Password(); ok {
-				c.ConnConfig.Password = password
+			if parsedPassword, ok := parsed.User.Password(); ok {
+				c.ConnConfig.Password = parsedPassword
 			}
 		}
 	}
@@ -112,7 +112,9 @@ func parseConfig(uri string, override bool, cfg *sqlcommon.Config) (*pgxpool.Con
 		c.PingTimeout = cfg.PingTimeout
 	}
 
-	c.BeforeConnect = createBeforeConnect(cfg.Logger, &FSPassfileProvider{cfg.Logger, os.UserHomeDir, FileOpener})
+	if !(override && password != "") {
+		c.BeforeConnect = createBeforeConnect(cfg.Logger, &FSPassfileProvider{cfg.Logger, os.UserHomeDir, FileOpener})
+	}
 	return c, nil
 }
 
@@ -212,8 +214,8 @@ func createBeforeConnect(logger logger.Logger, provider PassfileProvider) func(c
 }
 
 // initDB initializes a new postgres database connection.
-func initDB(uri string, override bool, cfg *sqlcommon.Config) (*pgxpool.Pool, error) {
-	c, err := parseConfig(uri, override, cfg)
+func initDB(uri string, override bool, username, password string, cfg *sqlcommon.Config) (*pgxpool.Pool, error) {
+	c, err := parseConfig(uri, override, username, password, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -228,15 +230,16 @@ func initDB(uri string, override bool, cfg *sqlcommon.Config) (*pgxpool.Pool, er
 
 // New creates a new [Datastore] storage.
 func New(uri string, cfg *sqlcommon.Config) (*Datastore, error) {
-	primaryDB, err := initDB(uri, cfg.Username != "" || cfg.Password != "", cfg)
+	primaryDB, err := initDB(uri, cfg.Username != "" || cfg.Password != "", cfg.Username, cfg.Password, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("initialize postgres connection: %w", err)
 	}
 
 	var secondaryDB *pgxpool.Pool
 	if cfg.SecondaryURI != "" {
-		secondaryDB, err = initDB(cfg.SecondaryURI, cfg.SecondaryUsername != "" || cfg.SecondaryPassword != "", cfg)
+		secondaryDB, err = initDB(cfg.SecondaryURI, cfg.SecondaryUsername != "" || cfg.SecondaryPassword != "", cfg.SecondaryUsername, cfg.SecondaryPassword, cfg)
 		if err != nil {
+			primaryDB.Close()
 			return nil, fmt.Errorf("initialize postgres connection: %w", err)
 		}
 	}
