@@ -112,7 +112,9 @@ func parseConfig(uri string, override bool, username, password string, cfg *sqlc
 		c.PingTimeout = cfg.PingTimeout
 	}
 
-	c.BeforeConnect = createBeforeConnect(cfg.Logger, &FSPassfileProvider{cfg.Logger, os.UserHomeDir, FileOpener})
+	if !(override && password != "") {
+		c.BeforeConnect = createBeforeConnect(cfg.Logger, &FSPassfileProvider{cfg.Logger, os.UserHomeDir, FileOpener})
+	}
 	return c, nil
 }
 

@@ -375,7 +375,11 @@ func TestParseConfig(t *testing.T) {
 				require.Equal(t, tt.expected.MaxConnLifetime, parsed.MaxConnLifetime)
 				require.Equal(t, tt.expected.MaxConnLifetimeJitter, parsed.MaxConnLifetimeJitter)
 				require.Equal(t, tt.expected.MaxConnIdleTime, parsed.MaxConnIdleTime)
-				require.NotNil(t, parsed.BeforeConnect)
+				if tt.override && tt.cfg.Password != "" {
+					require.Nil(t, parsed.BeforeConnect)
+				} else {
+					require.NotNil(t, parsed.BeforeConnect)
+				}
 			}
 		})
 	}
@@ -429,6 +433,27 @@ func TestParseConfigSecondaryCredentials(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "replica_uri_user", secondaryPwdOnlyParsed.ConnConfig.User)
 	require.Equal(t, "secondary_only_passwd", secondaryPwdOnlyParsed.ConnConfig.Password)
+	require.Nil(t, primaryParsed.BeforeConnect)
+	require.Nil(t, secondaryParsed.BeforeConnect)
+	require.Nil(t, secondaryPwdOnlyParsed.BeforeConnect)
+
+	secondaryUserOnlyCfg := sqlcommon.Config{
+		Logger:            logger.NewNoopLogger(),
+		Username:          "primary_user",
+		Password:          "primary_passwd",
+		SecondaryUsername: "secondary_user",
+		SecondaryPassword: "",
+	}
+	secondaryUserOnlyParsed, err := parseConfig(
+		"postgres://localhost:5433/openfga",
+		secondaryUserOnlyCfg.SecondaryUsername != "" || secondaryUserOnlyCfg.SecondaryPassword != "",
+		secondaryUserOnlyCfg.SecondaryUsername,
+		secondaryUserOnlyCfg.SecondaryPassword,
+		&secondaryUserOnlyCfg,
+	)
+	require.NoError(t, err)
+	require.Equal(t, "secondary_user", secondaryUserOnlyParsed.ConnConfig.User)
+	require.NotNil(t, secondaryUserOnlyParsed.BeforeConnect)
 }
 
 func TestBeforeConnectHook(t *testing.T) {
