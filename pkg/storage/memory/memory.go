@@ -467,7 +467,7 @@ func sanitizeTuplesWriteDelete(
 		if record != nil {
 			if opts.OnDuplicateInsert == storage.OnDuplicateInsertIgnore {
 				// need to validate against condition and context
-				if record.ConditionName == tk.GetCondition().GetName() && record.ConditionContext.String() == tk.GetCondition().GetContext().String() {
+				if record.ConditionName == tk.GetCondition().GetName() && tupleUtils.ConditionContextsEqual(record.ConditionContext, tk.GetCondition().GetContext()) {
 					duplicateWrites = append(duplicateWrites, i)
 					continue
 				}
