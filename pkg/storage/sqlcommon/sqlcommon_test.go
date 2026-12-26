@@ -316,3 +316,180 @@ func TestDeterministicMarshalOpts(t *testing.T) {
 	require.Equal(t, b1, b2, "DeterministicMarshalOpts must produce identical bytes across calls")
 	require.True(t, DeterministicMarshalOpts.Deterministic)
 }
+
+type fakeSQLBuilder struct {
+	stmt string
+	args []any
+}
+
+func (f fakeSQLBuilder) ToSql() (string, []any, error) {
+	return f.stmt, f.args, nil
+}
+
+type recordingConnector struct {
+	conn Connection
+	err  error
+}
+
+func (c *recordingConnector) Connect(context.Context) (Connection, error) {
+	if c.err != nil {
+		return nil, c.err
+	}
+	return c.conn, nil
+}
+
+type recordingConnection struct {
+	queryFn func(ctx context.Context, sql string, args ...any) (Rows, error)
+	closed  bool
+}
+
+func (c *recordingConnection) Query(ctx context.Context, sql string, args ...any) (Rows, error) {
+	return c.queryFn(ctx, sql, args...)
+}
+
+func (c *recordingConnection) Close() error {
+	c.closed = true
+	return nil
+}
+
+type callbackRows struct {
+	onClose func() error
+}
+
+func (r *callbackRows) Close() error {
+	if r.onClose != nil {
+		return r.onClose()
+	}
+	return nil
+}
+
+func (r *callbackRows) Err() error        { return nil }
+func (r *callbackRows) Next() bool        { return false }
+func (r *callbackRows) Scan(...any) error { return nil }
+
+func TestRowGetterGetRows_PreservesDeadlineWithoutCancel(t *testing.T) {
+	t.Parallel()
+
+	t.Run("preserves_parent_deadline_for_hanging_query", func(t *testing.T) {
+		t.Parallel()
+
+		parentCtx, parentCancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer parentCancel()
+		expectedDeadline, _ := parentCtx.Deadline()
+
+		var capturedDeadline time.Time
+		var hasDeadline bool
+
+		conn := &recordingConnection{
+			queryFn: func(ctx context.Context, _ string, _ ...any) (Rows, error) {
+				capturedDeadline, hasDeadline = ctx.Deadline()
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(500 * time.Millisecond):
+					return nil, errors.New("query did not time out")
+				}
+			},
+		}
+
+		rg, err := NewRowGetter(&recordingConnector{conn: conn}, fakeSQLBuilder{stmt: "SELECT 1"})
+		require.NoError(t, err)
+
+		rows, err := rg.GetRows(parentCtx)
+		require.Nil(t, rows)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.True(t, hasDeadline, "query context must preserve parent deadline")
+		require.Equal(t, expectedDeadline, capturedDeadline)
+		require.True(t, conn.closed, "connection must be closed when query errors")
+	})
+
+	t.Run("ignores_explicit_cancel_before_deadline", func(t *testing.T) {
+		t.Parallel()
+
+		reqCtx, reqCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer reqCancel()
+		expectedDeadline, _ := reqCtx.Deadline()
+
+		childCtx, childCancel := context.WithCancel(reqCtx)
+
+		var queryCtx context.Context
+		var queryCtxErrBeforeClose error
+
+		conn := &recordingConnection{
+			queryFn: func(ctx context.Context, _ string, _ ...any) (Rows, error) {
+				queryCtx = ctx
+				// Simulate a short-circuit request canceling the caller context while the query runs.
+				childCancel()
+				return &callbackRows{
+					onClose: func() error {
+						queryCtxErrBeforeClose = ctx.Err()
+						return nil
+					},
+				}, nil
+			},
+		}
+
+		rg, err := NewRowGetter(&recordingConnector{conn: conn}, fakeSQLBuilder{stmt: "SELECT 1"})
+		require.NoError(t, err)
+
+		rows, err := rg.GetRows(childCtx)
+		require.NoError(t, err)
+		require.NotNil(t, rows)
+
+		gotDeadline, ok := queryCtx.Deadline()
+		require.True(t, ok)
+		require.Equal(t, expectedDeadline, gotDeadline)
+		require.NoError(t, queryCtx.Err(), "explicit parent cancel must not abort query before deadline")
+
+		require.NoError(t, rows.Close())
+		require.NoError(t, queryCtxErrBeforeClose, "rows must close before query deadline context is canceled")
+		require.ErrorIs(t, queryCtx.Err(), context.Canceled, "deadline context must be cleaned up on rows close")
+	})
+
+	t.Run("cleans_up_deadline_context_on_query_error", func(t *testing.T) {
+		t.Parallel()
+
+		parentCtx, parentCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer parentCancel()
+
+		var queryCtx context.Context
+		queryErr := errors.New("boom")
+
+		conn := &recordingConnection{
+			queryFn: func(ctx context.Context, _ string, _ ...any) (Rows, error) {
+				queryCtx = ctx
+				return nil, queryErr
+			},
+		}
+
+		rg, err := NewRowGetter(&recordingConnector{conn: conn}, fakeSQLBuilder{stmt: "SELECT 1"})
+		require.NoError(t, err)
+
+		rows, err := rg.GetRows(parentCtx)
+		require.Nil(t, rows)
+		require.ErrorIs(t, err, queryErr)
+		require.True(t, conn.closed)
+		require.ErrorIs(t, queryCtx.Err(), context.Canceled)
+	})
+
+	t.Run("no_deadline_stays_unbounded", func(t *testing.T) {
+		t.Parallel()
+
+		var hasDeadline bool
+		conn := &recordingConnection{
+			queryFn: func(ctx context.Context, _ string, _ ...any) (Rows, error) {
+				_, hasDeadline = ctx.Deadline()
+				return &stubRows{}, nil
+			},
+		}
+
+		rg, err := NewRowGetter(&recordingConnector{conn: conn}, fakeSQLBuilder{stmt: "SELECT 1"})
+		require.NoError(t, err)
+
+		rows, err := rg.GetRows(context.Background())
+		require.NoError(t, err)
+		require.NotNil(t, rows)
+		require.False(t, hasDeadline)
+		require.NoError(t, rows.Close())
+	})
+}
