@@ -383,6 +383,18 @@ type rowGetter struct {
 
 var _ SQLIteratorRowGetter = (*rowGetter)(nil)
 
+type cancelRows struct {
+	Rows
+
+	cancel context.CancelFunc
+}
+
+func (r *cancelRows) Close() error {
+	err := r.Rows.Close()
+	r.cancel()
+	return err
+}
+
 // GetRows executes the txn query and returns the sqlcommon.Rows.
 // Raw driver errors are returned unchanged; error translation to storage-layer sentinels
 // is the responsibility of the caller (sqlcommon.SQLTupleIterator.fetchBuffer via handleSQLError).
@@ -392,12 +404,22 @@ func (p *rowGetter) GetRows(ctx context.Context) (Rows, error) {
 		return nil, err
 	}
 
-	ctx = context.WithoutCancel(ctx)
+	queryCtx := context.WithoutCancel(ctx)
+	var cancel context.CancelFunc
+	if deadline, ok := ctx.Deadline(); ok {
+		queryCtx, cancel = context.WithDeadline(queryCtx, deadline)
+	}
 
-	rows, err := conn.Query(ctx, p.statement, p.args...)
+	rows, err := conn.Query(queryCtx, p.statement, p.args...)
 	if err != nil {
+		if cancel != nil {
+			cancel()
+		}
 		conn.Close()
 		return nil, err
+	}
+	if cancel != nil {
+		return &cancelRows{Rows: rows, cancel: cancel}, nil
 	}
 	return rows, nil
 }
