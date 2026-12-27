@@ -561,6 +561,38 @@ func (cfg *Config) VerifyServerSettings() error {
 		return errors.New("maxConditionsEvaluationCosts less than 100 can cause API compatibility problems with Conditions")
 	}
 
+	if cfg.Datastore.MaxCacheSize < 1 {
+		return errors.New("datastore MaxCacheSize must be a positive integer")
+	}
+
+	if cfg.Datastore.MaxTypesystemCacheSize < 1 {
+		return errors.New("datastore MaxTypesystemCacheSize must be a positive integer")
+	}
+
+	if cfg.Datastore.MaxOpenConns < 0 || cfg.Datastore.MaxOpenConns > math.MaxInt32 {
+		return errors.New("datastore MaxOpenConns must be between 0 and 2147483647")
+	}
+
+	if cfg.Datastore.MinOpenConns < 0 || cfg.Datastore.MinOpenConns > math.MaxInt32 {
+		return errors.New("datastore MinOpenConns must be between 0 and 2147483647")
+	}
+
+	if cfg.Datastore.MaxIdleConns < 0 {
+		return errors.New("datastore MaxIdleConns must be a non-negative integer")
+	}
+
+	if cfg.Datastore.MinIdleConns < 0 || cfg.Datastore.MinIdleConns > math.MaxInt32 {
+		return errors.New("datastore MinIdleConns must be between 0 and 2147483647")
+	}
+
+	if cfg.Datastore.ConnMaxIdleTime < 0 {
+		return errors.New("datastore ConnMaxIdleTime must be a non-negative time duration")
+	}
+
+	if cfg.Datastore.ConnMaxLifetime < 0 {
+		return errors.New("datastore ConnMaxLifetime must be a non-negative time duration")
+	}
+
 	if cfg.Datastore.MaxOpenConns < cfg.Datastore.MinOpenConns {
 		return errors.New("datastore MaxOpenConns must not be less than datastore MinOpenConns")
 	}

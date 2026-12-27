@@ -280,6 +280,7 @@
                 "maxCacheSize": {
                     "description": "The maximum number of authorization models that will be cached in memory",
                     "type": "integer",
+                    "minimum": 1,
                     "default": 100000,
                     "x-env-variable": "OPENFGA_DATASTORE_MAX_CACHE_SIZE"
                 },
@@ -293,30 +294,35 @@
                 "maxTypesystemCacheSize": {
                     "description": "The maximum number of type system models that will be cached in memory",
                     "type": "integer",
+                    "minimum": 1,
                     "default": 100000,
                     "x-env-variable": "OPENFGA_DATASTORE_MAX_TYPESYSTEM_CACHE_SIZE"
                 },
                 "maxOpenConns": {
                     "description": "The maximum number of open connections to the datastore.",
                     "type": "integer",
+                    "minimum": 0,
                     "default": "30",
                     "x-env-variable": "OPENFGA_DATASTORE_MAX_OPEN_CONNS"
                 },
                 "minOpenConns": {
                     "description": "The minimum number of open connections to the datastore. This is only available for PostgreSQL.",
                     "type": "integer",
+                    "minimum": 0,
                     "default": "0",
                     "x-env-variable": "OPENFGA_DATASTORE_MIN_OPEN_CONNS"
                 },
                 "maxIdleConns": {
                     "description": "the maximum number of connections to the datastore in the idle connection pool.",
                     "type": "integer",
+                    "minimum": 0,
                     "default": "10",
                     "x-env-variable": "OPENFGA_DATASTORE_MAX_IDLE_CONNS"
                 },
                 "minIdleConns": {
                     "description": "the minimum number of connections to the datastore in the idle connection pool. This is only available for PostgreSQL.",
                     "type": "integer",
+                    "minimum": 0,
                     "default": "0",
                     "x-env-variable": "OPENFGA_DATASTORE_MIN_IDLE_CONNS"
                 },
