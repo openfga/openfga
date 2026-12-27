@@ -83,6 +83,8 @@ type Config struct {
 	Logger                    logger.Logger
 	GroupStrategies           map[string]GroupStrategy
 	EdgeStrategies            map[string]EdgeStrategy
+	// WeightedOptimizationsEnabled makes the weighted strategy a candidate for weight-1 groups.
+	WeightedOptimizationsEnabled bool
 }
 
 type Resolver struct {
@@ -98,21 +100,24 @@ type Resolver struct {
 
 	groupStrategies map[string]GroupStrategy
 	edgeStrategies  map[string]EdgeStrategy
+
+	weightedOptimizationsEnabled bool
 }
 
 func New(cfg Config) *Resolver {
 	r := &Resolver{
-		model:                     cfg.Model,
-		datastore:                 cfg.Datastore,
-		cache:                     cfg.Cache,
-		cacheTTL:                  cfg.CacheTTL,
-		lastCacheInvalidationTime: cfg.LastCacheInvalidationTime,
-		planner:                   cfg.Planner,
-		concurrencyLimit:          cfg.ConcurrencyLimit,
-		upstreamTimeout:           cfg.UpstreamTimeout,
-		logger:                    cfg.Logger,
-		groupStrategies:           cfg.GroupStrategies,
-		edgeStrategies:            cfg.EdgeStrategies,
+		model:                        cfg.Model,
+		datastore:                    cfg.Datastore,
+		cache:                        cfg.Cache,
+		cacheTTL:                     cfg.CacheTTL,
+		lastCacheInvalidationTime:    cfg.LastCacheInvalidationTime,
+		planner:                      cfg.Planner,
+		concurrencyLimit:             cfg.ConcurrencyLimit,
+		upstreamTimeout:              cfg.UpstreamTimeout,
+		logger:                       cfg.Logger,
+		groupStrategies:              cfg.GroupStrategies,
+		edgeStrategies:               cfg.EdgeStrategies,
+		weightedOptimizationsEnabled: cfg.WeightedOptimizationsEnabled,
 	}
 
 	if r.cache == nil {
@@ -131,8 +136,8 @@ func New(cfg Config) *Resolver {
 
 	if r.groupStrategies == nil {
 		r.groupStrategies = map[string]GroupStrategy{
-			DefaultStrategyName: defaultStrategy,
-			//SQLStrategyName:     NewSQL(cfg.Model, cfg.Datastore), // TODO: add later
+			DefaultStrategyName:  defaultStrategy,
+			WeightedStrategyName: NewWeighted(cfg.Model, cfg.Datastore),
 		}
 	}
 	return r
@@ -424,10 +429,13 @@ func weightOnePlanDecided(ctx context.Context, req *Request) bool {
 	return decided != nil && decided == req
 }
 
-// canGroupWeightOne reports whether group LogicalEdges can be built.
+// canGroupWeightOne reports whether group LogicalEdges can be built. Groups only feed the weighted
+// strategy, which cannot see contextual tuples.
 func (r *Resolver) canGroupWeightOne(ctx context.Context, req *Request) bool {
-	// TODO: add r.sqlOptimizationsEnabled && r.datastore.Resolver(req.GetConsistency()) != nil after SQL strategy is added
-	return !weightOnePlanDecided(ctx, req)
+	return r.weightedOptimizationsEnabled &&
+		len(req.GetContextualTuples()) == 0 &&
+		r.datastore.Solver(req.GetConsistency()) != nil &&
+		!weightOnePlanDecided(ctx, req)
 }
 
 // GatherLogicalEdges returns the LogicalEdges.
@@ -1020,10 +1028,7 @@ func (r *Resolver) ResolveLogicalEdge(ctx context.Context, req *Request, logical
 		return nil, ErrInvalidLogicalEdge
 	}
 
-	// TODO: always take this path for now, update after SQL strategy is added
-	if true {
-		// the default plan covers the whole weight-1 subtree, so nested weight-1 operators are
-		// resolved as single edges and never grouped (or planned) again.
+	if !r.canGroupWeightOne(ctx, req) {
 		ctx = withWeightOnePlanDecided(ctx, req)
 		return r.groupStrategies[DefaultPlan.Name].ExecuteOperator(ctx, req, logicalEdge)
 	}
@@ -1035,12 +1040,11 @@ func (r *Resolver) ResolveLogicalEdge(ctx context.Context, req *Request, logical
 	selector := r.planner.GetPlanSelector(planKey)
 
 	candidates := map[string]*planner.PlanConfig{
-		DefaultStrategyName: DefaultPlan,
-		//SQLStrategyName:     SQLPlan, // TODO: add later
+		DefaultStrategyName:  DefaultPlan,
+		WeightedStrategyName: WeightedPlan,
 	}
 
 	plan := selector.Select(candidates)
-
 	ctx = withWeightOnePlanDecided(ctx, req)
 	return r.executeStrategy(ctx, selector, plan, func() (*Response, error) {
 		return r.groupStrategies[plan.Name].ExecuteOperator(ctx, req, logicalEdge)
