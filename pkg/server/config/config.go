@@ -125,6 +125,7 @@ const (
 	ExperimentalWeightedGraphCheck       = "weighted_graph_check"
 	ExperimentalAuthZen                  = "authzen"
 	ExperimentalInlineExpressions        = "inline_expressions"
+	ExperimentalCheckSQLOptimizations    = "check_sql_optimizations"
 )
 
 type DatastoreMetricsConfig struct {
