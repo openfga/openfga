@@ -943,6 +943,89 @@ func TestVerifyServerSettings(t *testing.T) {
 		})
 	})
 
+	t.Run("verify_datastore_pool_settings_not_negative", func(t *testing.T) {
+		tests := []struct {
+			name   string
+			mutate func(cfg *Config)
+			err    string
+		}{
+			{
+				name:   "max_open_conns_negative",
+				mutate: func(cfg *Config) { cfg.Datastore.MaxOpenConns = -1 },
+				err:    "datastore MaxOpenConns must be between 0 and 2147483647",
+			},
+			{
+				name: "min_open_conns_negative",
+				mutate: func(cfg *Config) {
+					cfg.Datastore.MinOpenConns = -1
+					cfg.Datastore.MinIdleConns = -2
+				},
+				err: "datastore MinOpenConns must be between 0 and 2147483647",
+			},
+			{
+				name:   "max_idle_conns_negative",
+				mutate: func(cfg *Config) { cfg.Datastore.MaxIdleConns = -1 },
+				err:    "datastore MaxIdleConns must be a non-negative integer",
+			},
+			{
+				name:   "min_idle_conns_negative",
+				mutate: func(cfg *Config) { cfg.Datastore.MinIdleConns = -1 },
+				err:    "datastore MinIdleConns must be between 0 and 2147483647",
+			},
+			{
+				name:   "conn_max_idle_time_negative",
+				mutate: func(cfg *Config) { cfg.Datastore.ConnMaxIdleTime = -time.Second },
+				err:    "datastore ConnMaxIdleTime must be a non-negative time duration",
+			},
+			{
+				name:   "max_open_conns_above_int32",
+				mutate: func(cfg *Config) { cfg.Datastore.MaxOpenConns = math.MaxInt32 + 1 },
+				err:    "datastore MaxOpenConns must be between 0 and 2147483647",
+			},
+			{
+				name: "min_open_conns_above_int32",
+				mutate: func(cfg *Config) {
+					cfg.Datastore.MaxOpenConns = math.MaxInt32
+					cfg.Datastore.MinOpenConns = math.MaxInt32 + 1
+				},
+				err: "datastore MinOpenConns must be between 0 and 2147483647",
+			},
+			{
+				name: "min_idle_conns_above_int32",
+				mutate: func(cfg *Config) {
+					cfg.Datastore.MaxOpenConns = math.MaxInt32
+					cfg.Datastore.MinOpenConns = math.MaxInt32
+					cfg.Datastore.MinIdleConns = math.MaxInt32 + 1
+				},
+				err: "datastore MinIdleConns must be between 0 and 2147483647",
+			},
+			{
+				name:   "max_cache_size_zero",
+				mutate: func(cfg *Config) { cfg.Datastore.MaxCacheSize = 0 },
+				err:    "datastore MaxCacheSize must be a positive integer",
+			},
+			{
+				name:   "max_typesystem_cache_size_negative",
+				mutate: func(cfg *Config) { cfg.Datastore.MaxTypesystemCacheSize = -1 },
+				err:    "datastore MaxTypesystemCacheSize must be a positive integer",
+			},
+			{
+				name:   "conn_max_lifetime_negative",
+				mutate: func(cfg *Config) { cfg.Datastore.ConnMaxLifetime = -time.Second },
+				err:    "datastore ConnMaxLifetime must be a non-negative time duration",
+			},
+		}
+		for _, test := range tests {
+			t.Run(test.name, func(t *testing.T) {
+				cfg := DefaultConfig()
+				test.mutate(cfg)
+
+				err := cfg.VerifyServerSettings()
+				require.EqualError(t, err, test.err)
+			})
+		}
+	})
+
 	t.Run("verify_latest_authorization_model_cache_ttl", func(t *testing.T) {
 		t.Run("default_is_disabled", func(t *testing.T) {
 			require.Zero(t, DefaultConfig().Datastore.LatestAuthorizationModelCacheTTL)
