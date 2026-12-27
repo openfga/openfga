@@ -453,7 +453,7 @@ func (s *Datastore) ReadStartingWithUser(
 
 	db := s.getSQLDB(options.Consistency.Preference)
 
-	var targetUsersArg []string
+	targetUsersArg := make([]string, 0, len(filter.UserFilter))
 	for _, u := range filter.UserFilter {
 		targetUser := u.GetObject()
 		if u.GetRelation() != "" {

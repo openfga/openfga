@@ -41,18 +41,34 @@ func TestCheckCorpusAgreesAcrossStrategies(t *testing.T) {
 		t.Logf("%d assertions skipped because the default strategy does not match the corpus", skipped.Load())
 	})
 
-	var tests []corpusTest
-	for _, file := range []string{"tests/consolidated_1_1_tests.yaml", "tests/abac_tests.yaml"} {
-		b, err := assets.EmbedTests.ReadFile(file)
+	testFiles := []struct {
+		name  string
+		count int
+	}{
+		{
+			name:  "tests/consolidated_1_1_tests.yaml",
+			count: 153,
+		},
+		{
+			name:  "tests/abac_tests.yaml",
+			count: 34,
+		},
+	}
+	// 153 allTestCases in consolidated_1_1_tests.yaml, 34 in abac_tests.yaml
+	allTestCases := make([]corpusTest, 0, 153+34)
+
+	for _, file := range testFiles {
+		b, err := assets.EmbedTests.ReadFile(file.name)
 		require.NoError(t, err)
 
 		var parsed struct{ Tests []corpusTest }
 		require.NoError(t, yaml.Unmarshal(b, &parsed))
-		tests = append(tests, parsed.Tests...)
+		require.Len(t, parsed.Tests, file.count)
+		allTestCases = append(allTestCases, parsed.Tests...)
 	}
-	require.NotEmpty(t, tests)
+	require.NotEmpty(t, allTestCases)
 
-	for _, test := range tests {
+	for _, test := range allTestCases {
 		if len(test.Stages) != 1 {
 			continue // later stages build on the tuples and model of the earlier ones
 		}

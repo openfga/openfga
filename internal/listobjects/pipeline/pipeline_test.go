@@ -112,12 +112,13 @@ func TestPipeline_Shutdown(t *testing.T) {
 	const user string = "user:bob"
 	const nestLevel int = 100
 
-	var tuples []string
-
 	var child string
 	var parent string
-
-	var documents []string
+	// Capacity is set to nestLevel*24 because each level has 24 tuples (20 for reader/writer/blocked, 2 for parent, 2
+	// for viewer/member).
+	tuples := make([]string, 0, nestLevel*24)
+	// Capacity is set to nestLevel because each level has 1 document.
+	documents := make([]string, 0, nestLevel)
 
 	for i := range nestLevel {
 		if i%2 == 0 {

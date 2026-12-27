@@ -3,6 +3,7 @@ package types
 import (
 	"testing"
 
+	"cel.dev/cel-go/cel"
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
 	"github.com/stretchr/testify/require"
@@ -90,6 +91,52 @@ func TestIPaddressCELBinaryBinding(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			val := ipaddressCELBinaryBinding(test.lhs, test.rhs)
 			require.Equal(t, test.result, val)
+		})
+	}
+}
+
+func TestIPAddressWithCompileOptions(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name            string
+		expression      string
+		isErrorExpected bool
+	}{
+		{
+			name:            "valid_ipaddress_function",
+			expression:      `ipaddress("192.168.1.1")`,
+			isErrorExpected: false,
+		},
+		{
+			name:            "invalid_ipaddress_function",
+			expression:      `ipaddress("not-an-ip")`,
+			isErrorExpected: true,
+		},
+	}
+
+	// Use only the IP address library's compile options so this test isolates registration of its CEL declarations.
+	env, err := cel.NewCustomEnv(ipaddrLib.CompileOptions()...)
+	require.NoError(t, err)
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			ast, issues := env.Compile(test.expression)
+			require.NoError(t, issues.Err())
+
+			prg, err := env.Program(ast)
+			require.NoError(t, err)
+
+			_, _, err = prg.Eval(map[string]any{})
+			if test.isErrorExpected {
+				require.Error(t, err)
+
+				return
+			}
+
+			require.NoError(t, err)
 		})
 	}
 }
