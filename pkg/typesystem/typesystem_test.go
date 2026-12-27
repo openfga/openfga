@@ -2088,6 +2088,50 @@ func TestInvalidRewriteValidations(t *testing.T) {
 		})
 	}
 }
+
+func TestNewAndValidateRewriteChildCount(t *testing.T) {
+	union, intersection := "'document#viewer' as union has", "'document#viewer' as intersection has"
+
+	tests := map[string]struct {
+		rewrite *openfgav1.Userset
+		err     string
+	}{
+		"empty_intersection_after_valid_child":         {Union(This(), Intersection()), intersection},
+		"single_child_intersection_after_valid_child":  {Union(This(), Intersection(This())), intersection},
+		"empty_union_after_valid_child":                {Union(This(), Union()), union},
+		"single_child_union_after_valid_child":         {Union(This(), Union(This())), union},
+		"empty_intersection_in_difference_base":        {Union(This(), Difference(Intersection(), This())), intersection},
+		"empty_intersection_in_difference_subtract":    {Union(This(), Difference(This(), Intersection())), intersection},
+		"two_child_union_and_intersection_are_allowed": {Union(This(), Intersection(This(), Union(This(), This()))), ""},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := NewAndValidate(context.Background(), &openfgav1.AuthorizationModel{
+				SchemaVersion: SchemaVersion1_1,
+				TypeDefinitions: []*openfgav1.TypeDefinition{
+					{Type: "user"},
+					{
+						Type:      "document",
+						Relations: map[string]*openfgav1.Userset{"viewer": test.rewrite},
+						Metadata: &openfgav1.Metadata{
+							Relations: map[string]*openfgav1.RelationMetadata{
+								"viewer": {DirectlyRelatedUserTypes: []*openfgav1.RelationReference{DirectRelationReference("user", "")}},
+							},
+						},
+					},
+				},
+			})
+			if test.err == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, ErrInvalidRelation)
+			require.ErrorContains(t, err, test.err)
+		})
+	}
+}
+
 func TestSuccessfulRelationTypeRestrictionsValidations(t *testing.T) {
 	var tests = []struct {
 		name  string
