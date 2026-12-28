@@ -23,9 +23,13 @@ func numericTypeConverterFunc[T int64 | uint64 | float64](value any) (any, error
 		return v, nil
 	}
 
-	floatValue, ok := value.(float64)
-	bigFloat := big.NewFloat(floatValue)
-	if !ok {
+	var bigFloat *big.Float
+	if floatValue, ok := value.(float64); ok {
+		if math.IsNaN(floatValue) || math.IsInf(floatValue, 0) {
+			return nil, fmt.Errorf("expected a %T value, but found non-finite float64 value '%v'", *new(T), floatValue)
+		}
+		bigFloat = big.NewFloat(floatValue)
+	} else {
 		stringValue, ok := value.(string)
 		if !ok {
 			return nil, fmt.Errorf("expected type value '%T', but found '%s'", *new(T), reflect.TypeOf(value))
