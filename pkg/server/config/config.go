@@ -515,6 +515,14 @@ func (cfg *Config) VerifyServerSettings() error {
 		return fmt.Errorf("config 'grpc.maxRecvMsgBytes' must be greater than 0")
 	}
 
+	if cfg.MaxConcurrentReadsForCheck == 0 {
+		return fmt.Errorf("config 'maxConcurrentReadsForCheck' cannot be 0")
+	}
+
+	if cfg.MaxConcurrentReadsForListObjects == 0 {
+		return fmt.Errorf("config 'maxConcurrentReadsForListObjects' cannot be 0")
+	}
+
 	if cfg.MaxConcurrentReadsForListUsers == 0 {
 		return fmt.Errorf("config 'maxConcurrentReadsForListUsers' cannot be 0")
 	}

@@ -42,6 +42,22 @@ func TestVerifyConfig(t *testing.T) {
 		require.EqualError(t, err, "config 'maxConcurrentReadsForListUsers' cannot be 0")
 	})
 
+	t.Run("maxConcurrentReadsForCheck_not_zero", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.MaxConcurrentReadsForCheck = 0
+
+		err := cfg.Verify()
+		require.EqualError(t, err, "config 'maxConcurrentReadsForCheck' cannot be 0")
+	})
+
+	t.Run("maxConcurrentReadsForListObjects_not_zero", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.MaxConcurrentReadsForListObjects = 0
+
+		err := cfg.Verify()
+		require.EqualError(t, err, "config 'maxConcurrentReadsForListObjects' cannot be 0")
+	})
+
 	t.Run("grpc.MaxRecvMsgBytes_not_zero", func(t *testing.T) {
 		cfg := DefaultConfig()
 		cfg.GRPC.MaxRecvMsgBytes = 0
