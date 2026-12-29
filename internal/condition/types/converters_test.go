@@ -119,11 +119,13 @@ func TestNumericTypeConverterRejectsNonFinite(t *testing.T) {
 		require.False(t, math.IsInf(v.(float64), 0))
 	})
 
-	t.Run("rejects_non_finite_float64_for_int_and_uint", func(t *testing.T) {
+	t.Run("rejects_non_finite_float64", func(t *testing.T) {
 		for _, input := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
 			_, err := numericTypeConverterFunc[int64](input)
 			require.Error(t, err)
 			_, err = numericTypeConverterFunc[uint64](input)
+			require.Error(t, err)
+			_, err = numericTypeConverterFunc[float64](input)
 			require.Error(t, err)
 		}
 	})
