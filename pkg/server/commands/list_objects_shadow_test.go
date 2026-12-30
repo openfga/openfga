@@ -102,10 +102,21 @@ func TestShadowedListObjectsQuery_Execute(t *testing.T) {
 	req := &openfgav1.ListObjectsRequest{}
 	expected := &ListObjectsResponse{Objects: []string{"foo"}}
 	expectedOpt := &ListObjectsResponse{Objects: []string{"foo"}}
+	ts, err := typesystem.New(parser.MustTransformDSLToProto(`
+		model
+			schema 1.1
+		type user
+		type document
+			relations
+				define viewer: [user]
+	`))
+	require.NoError(t, err)
+	ctx := typesystem.ContextWithTypesystem(t.Context(), ts)
 
 	tests := []struct {
 		name         string
-		percentage   int
+		ctx          context.Context
+		wantCalls    int
 		mainErr      error
 		shadowErr    error
 		mainResult   *ListObjectsResponse
@@ -115,37 +126,42 @@ func TestShadowedListObjectsQuery_Execute(t *testing.T) {
 	}{
 		{
 			name:         "both_succeed_with_equal_results",
+			ctx:          ctx,
 			mainResult:   expected,
 			shadowResult: expectedOpt,
 			expectResult: expected,
-			percentage:   100,
+			wantCalls:    1,
 		},
 		{
 			name:         "main_fails",
+			ctx:          ctx,
 			mainErr:      errors.New("fail"),
 			shadowResult: expectedOpt,
 			expectErr:    true,
-			percentage:   100,
+			wantCalls:    0,
 		},
 		{
 			name:         "shadow_fails",
+			ctx:          ctx,
 			mainResult:   expected,
 			shadowErr:    errors.New("fail"),
 			expectResult: expected,
-			percentage:   100,
+			wantCalls:    1,
 		},
 		{
-			name:         "turned_off_shadow_mode",
+			name:         "missing_typesystem",
+			ctx:          t.Context(),
 			mainResult:   expected,
 			shadowErr:    errors.New("ignored"),
 			expectResult: expected,
-			percentage:   0, // never run shadow
+			wantCalls:    0,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
+			ctx, cancel := context.WithCancel(tt.ctx)
+			var shadowCalls int
 			q := &shadowedListObjectsQuery{
 				main: &mockListObjectsQuery{
 					executeFunc: func(ctx context.Context, req *openfgav1.ListObjectsRequest) (*ListObjectsResponse, error) {
@@ -155,7 +171,8 @@ func TestShadowedListObjectsQuery_Execute(t *testing.T) {
 				},
 				shadow: &mockListObjectsQuery{
 					executeFunc: func(ctx context.Context, req *openfgav1.ListObjectsRequest) (*ListObjectsResponse, error) {
-						require.NoError(t, ctx.Err())
+						shadowCalls++
+						assert.NoError(t, ctx.Err())
 						return tt.shadowResult, tt.shadowErr
 					},
 				},
@@ -166,6 +183,7 @@ func TestShadowedListObjectsQuery_Execute(t *testing.T) {
 			result, err := q.Execute(ctx, req)
 
 			q.wg.Wait()
+			assert.Equal(t, tt.wantCalls, shadowCalls)
 
 			if tt.expectErr {
 				require.Error(t, err)
@@ -185,15 +203,13 @@ func TestShadowedListObjectsQuery_Panics(t *testing.T) {
 
 	tests := []struct {
 		name        string
-		percentage  int
 		mainFunc    func(ctx context.Context, req *openfgav1.ListObjectsRequest) (*ListObjectsResponse, error)
 		shadowFunc  func(ctx context.Context, req *openfgav1.ListObjectsRequest) (*ListObjectsResponse, error)
 		expectedErr error
 		loggerFn    func(t *testing.T, ctrl *gomock.Controller) logger.Logger
 	}{
 		{
-			name:       "stardard_panics",
-			percentage: 0,
+			name: "stardard_panics",
 			mainFunc: func(ctx context.Context, req *openfgav1.ListObjectsRequest) (*ListObjectsResponse, error) {
 				panic("this is a panic in main query")
 			},
@@ -202,8 +218,7 @@ func TestShadowedListObjectsQuery_Panics(t *testing.T) {
 			},
 		},
 		{
-			name:       "shadow_panics",
-			percentage: 100,
+			name: "shadow_panics",
 			mainFunc: func(ctx context.Context, req *openfgav1.ListObjectsRequest) (*ListObjectsResponse, error) {
 				return &ListObjectsResponse{
 					Objects: []string{"a", "b", "c"},
