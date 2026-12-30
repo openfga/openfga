@@ -221,6 +221,42 @@ func TestServerPanicIfValidationsFail(t *testing.T) {
 		})
 	})
 
+	t.Run("errors_when_max_concurrent_reads_for_check_is_zero", func(t *testing.T) {
+		require.PanicsWithError(t, "failed to construct the OpenFGA server: config 'maxConcurrentReadsForCheck' cannot be 0", func() {
+			mockController := gomock.NewController(t)
+			defer mockController.Finish()
+			mockDatastore := mockstorage.NewMockOpenFGADatastore(mockController)
+			_ = MustNewServerWithOpts(
+				WithDatastore(mockDatastore),
+				WithMaxConcurrentReadsForCheck(0),
+			)
+		})
+	})
+
+	t.Run("errors_when_max_concurrent_reads_for_list_objects_is_zero", func(t *testing.T) {
+		require.PanicsWithError(t, "failed to construct the OpenFGA server: config 'maxConcurrentReadsForListObjects' cannot be 0", func() {
+			mockController := gomock.NewController(t)
+			defer mockController.Finish()
+			mockDatastore := mockstorage.NewMockOpenFGADatastore(mockController)
+			_ = MustNewServerWithOpts(
+				WithDatastore(mockDatastore),
+				WithMaxConcurrentReadsForListObjects(0),
+			)
+		})
+	})
+
+	t.Run("errors_when_max_concurrent_reads_for_list_users_is_zero", func(t *testing.T) {
+		require.PanicsWithError(t, "failed to construct the OpenFGA server: config 'maxConcurrentReadsForListUsers' cannot be 0", func() {
+			mockController := gomock.NewController(t)
+			defer mockController.Finish()
+			mockDatastore := mockstorage.NewMockOpenFGADatastore(mockController)
+			_ = MustNewServerWithOpts(
+				WithDatastore(mockDatastore),
+				WithMaxConcurrentReadsForListUsers(0),
+			)
+		})
+	})
+
 	t.Run("accepts_positive_latest_authorization_model_cache_ttl", func(t *testing.T) {
 		mockController := gomock.NewController(t)
 		defer mockController.Finish()

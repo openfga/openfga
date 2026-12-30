@@ -23,18 +23,21 @@
         "maxConcurrentReadsForCheck": {
             "description": "The maximum allowed number of concurrent reads in a single Check query (default is MaxUint32).",
             "type": "integer",
+            "minimum": 1,
             "default": 4294967295,
             "x-env-variable": "OPENFGA_MAX_CONCURRENT_READS_FOR_CHECK"
         },
         "maxConcurrentReadsForListObjects": {
             "description": "The maximum allowed number of concurrent reads in a single ListObjects query (default is MaxUint32).",
             "type": "integer",
+            "minimum": 1,
             "default": 4294967295,
             "x-env-variable": "OPENFGA_MAX_CONCURRENT_READS_FOR_LIST_OBJECTS"
         },
         "maxConcurrentReadsForListUsers": {
             "description": "The maximum allowed number of concurrent reads in a single ListUsers query (default is MaxUint32).",
             "type": "integer",
+            "minimum": 1,
             "default": 4294967295,
             "x-env-variable": "OPENFGA_MAX_CONCURRENT_READS_FOR_LIST_USERS"
         },

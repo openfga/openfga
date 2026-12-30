@@ -1002,6 +1002,18 @@ func NewServerWithOpts(opts ...OpenFGAServiceV1Option) (*Server, error) {
 		return nil, fmt.Errorf("ListUsers default dispatch throttling threshold must be equal or smaller than max dispatch threshold for ListUsers")
 	}
 
+	if s.maxConcurrentReadsForCheck == 0 {
+		return nil, fmt.Errorf("config 'maxConcurrentReadsForCheck' cannot be 0")
+	}
+
+	if s.maxConcurrentReadsForListObjects == 0 {
+		return nil, fmt.Errorf("config 'maxConcurrentReadsForListObjects' cannot be 0")
+	}
+
+	if s.maxConcurrentReadsForListUsers == 0 {
+		return nil, fmt.Errorf("config 'maxConcurrentReadsForListUsers' cannot be 0")
+	}
+
 	if s.featureFlagClient == nil {
 		s.featureFlagClient = featureflags.NewDefaultClient(s.experimentals)
 	}
