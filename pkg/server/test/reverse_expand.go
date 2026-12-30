@@ -376,7 +376,7 @@ func TestReverseExpand(t *testing.T, ds storage.OpenFGADatastore) {
 				"folder:folder3#parent@folder:folder2",
 			},
 			expectedError:        graph.ErrResolutionDepthExceeded,
-			expectedDSQueryCount: 0,
+			expectedDSQueryCount: 3, // One viewer lookup and two parent lookups before reaching the depth limit.
 		},
 		{
 			name: "objects_connected_to_a_userset",
@@ -1345,12 +1345,14 @@ func TestReverseExpand(t *testing.T, ds storage.OpenFGADatastore) {
 						require.FailNow(t, "unexpected timeout")
 					}
 					require.ErrorIs(t, errFromChannel, test.expectedError)
+					require.Equal(t, test.expectedDSQueryCount, ds.GetMetadata().DatastoreQueryCount)
 					return
 				case res, channelOpen := <-resultChan:
 					if !channelOpen {
 						t.Log("channel closed")
 						if test.expectedError == nil {
 							require.ElementsMatch(t, test.expectedResult, results)
+							require.Equal(t, test.expectedDSQueryCount, ds.GetMetadata().DatastoreQueryCount)
 						} else {
 							require.FailNow(t, "expected an error, got none")
 						}
