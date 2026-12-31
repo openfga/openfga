@@ -234,6 +234,48 @@ func TestServerPanicIfValidationsFail(t *testing.T) {
 		t.Cleanup(s.Close)
 	})
 
+	t.Run("errors_when_dispatch_throttling_frequency_is_not_positive", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			opts []OpenFGAServiceV1Option
+		}{
+			{
+				name: "check",
+				opts: []OpenFGAServiceV1Option{
+					WithDispatchThrottlingCheckResolverEnabled(true),
+					WithDispatchThrottlingCheckResolverFrequency(0),
+				},
+			},
+			{
+				name: "list_objects",
+				opts: []OpenFGAServiceV1Option{
+					WithListObjectsDispatchThrottlingEnabled(true),
+					WithListObjectsDispatchThrottlingFrequency(-time.Second),
+				},
+			},
+			{
+				name: "list_users",
+				opts: []OpenFGAServiceV1Option{
+					WithListUsersDispatchThrottlingEnabled(true),
+					WithListUsersDispatchThrottlingFrequency(0),
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				mockController := gomock.NewController(t)
+				defer mockController.Finish()
+				mockDatastore := mockstorage.NewMockOpenFGADatastore(mockController)
+				mockDatastore.EXPECT().Close().AnyTimes()
+				opts := append([]OpenFGAServiceV1Option{WithDatastore(mockDatastore)}, tc.opts...)
+				s, err := NewServerWithOpts(opts...)
+				if s != nil {
+					s.Close()
+				}
+				require.ErrorContains(t, err, "dispatch throttling frequency must be greater than zero")
+			})
+		}
+	})
+
 	t.Run("errors_when_access_control_store_id_is_not_a_valid_ulid", func(t *testing.T) {
 		require.PanicsWithError(t, "failed to construct the OpenFGA server: config '--access-control-store-id' must be a valid ULID", func() {
 			mockController := gomock.NewController(t)

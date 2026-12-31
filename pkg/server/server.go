@@ -1015,6 +1015,20 @@ func NewServerWithOpts(opts ...OpenFGAServiceV1Option) (*Server, error) {
 		return nil, errors.New("latest authorization model cache TTL must not be negative")
 	}
 
+	// A non-positive frequency would panic in time.NewTicker when the
+	// throttler is constructed (at startup for ListObjects/ListUsers, and
+	// on the first Check for the check resolver), so reject it here like
+	// the binary config verification does.
+	if s.checkDispatchThrottlingEnabled && s.checkDispatchThrottlingFrequency <= 0 {
+		return nil, errors.New("check dispatch throttling frequency must be greater than zero")
+	}
+	if s.listObjectsDispatchThrottlingEnabled && s.listObjectsDispatchThrottlingFrequency <= 0 {
+		return nil, errors.New("listObjects dispatch throttling frequency must be greater than zero")
+	}
+	if s.listUsersDispatchThrottlingEnabled && s.listUsersDispatchThrottlingFrequency <= 0 {
+		return nil, errors.New("listUsers dispatch throttling frequency must be greater than zero")
+	}
+
 	// below this point, don't throw errors or we may leak resources in tests
 
 	if !s.contextPropagationToDatastore {
