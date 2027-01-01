@@ -840,8 +840,14 @@ func NormalizeAuthzenBaseURL(rawURL string) (string, error) {
 		return "", errors.New("URL must not include user info")
 	}
 
-	if parsedURL.RawQuery != "" || parsedURL.Fragment != "" {
+	if parsedURL.ForceQuery || parsedURL.RawQuery != "" || parsedURL.Fragment != "" {
 		return "", errors.New("URL must not include a query string or fragment")
+	}
+
+	if port := parsedURL.Port(); port != "" {
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return "", errors.New("URL port must be between 1 and 65535")
+		}
 	}
 
 	if strings.Contains(parsedURL.Host, ",") {

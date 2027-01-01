@@ -1137,6 +1137,26 @@ func TestVerifyBinarySettings(t *testing.T) {
 		require.ErrorContains(t, err, "URL must not include a query string or fragment")
 	})
 
+	t.Run("authzen_base_url_with_bare_question_mark", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.Authzen.BaseURL = "https://example.com/path?"
+
+		err := cfg.VerifyBinarySettings()
+		require.ErrorContains(t, err, "config 'authzen.baseURL'")
+		require.ErrorContains(t, err, "URL must not include a query string or fragment")
+	})
+
+	t.Run("authzen_base_url_with_out_of_range_port", func(t *testing.T) {
+		for _, rawURL := range []string{"https://example.com:99999", "https://example.com:0"} {
+			cfg := DefaultConfig()
+			cfg.Authzen.BaseURL = rawURL
+
+			err := cfg.VerifyBinarySettings()
+			require.ErrorContains(t, err, "config 'authzen.baseURL'")
+			require.ErrorContains(t, err, "URL port must be between 1 and 65535")
+		}
+	})
+
 	t.Run("empty_authzen_base_url_is_valid", func(t *testing.T) {
 		cfg := DefaultConfig()
 		cfg.Authzen.BaseURL = ""
